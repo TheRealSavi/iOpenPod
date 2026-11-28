@@ -145,6 +145,139 @@ def test_linux_native_staging_includes_host_dfu_permission_rule(
     ]
 
 
+def _appimage_inputs(tmp_path: Path) -> tuple[Path, Path, Path]:
+    """Stage a minimal Linux tree plus stand-ins for appimagetool and the runtime."""
+    staged = tmp_path / "build/linux-root"
+    for relative, content in {
+        "lib/iopenpod/iOpenPod": '#!/bin/sh\nprintf "%s\\n" "$@"\n',
+        f"share/applications/{package_app.APP_ID}.desktop": "desktop",
+        f"share/icons/hicolor/256x256/apps/{package_app.APP_ID}.png": "icon",
+        "version.txt": "2.1.4\n",
+    }.items():
+        path = staged / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+    (staged / "lib/iopenpod/iOpenPod").chmod(0o755)
+    runtime = tmp_path / "runtime-x86_64"
+    runtime.write_bytes(b"runtime")
+    received = tmp_path / "received.txt"
+    tool = tmp_path / "appimagetool"
+    tool.write_text(
+        "#!/bin/sh\n"
+        f'printf "%s\\n" "$ARCH" "$VERSION" "$@" > "{received}"\n'
+        'printf appimage > "$4"\n',
+        encoding="utf-8",
+    )
+    tool.chmod(0o755)
+    return tool, runtime, received
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="AppImage builds are Linux-only")
+def test_linux_appimage_wraps_staged_tree_with_pinned_runtime(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tool, runtime, received = _appimage_inputs(tmp_path)
+    monkeypatch.setattr(package_app, "ROOT", tmp_path)
+    monkeypatch.setattr(platform, "machine", lambda: "x86_64")
+
+    output = package_app.linux_appimage(tool, runtime)
+
+    appdir = tmp_path / "build/iOpenPod.AppDir"
+    assert output == tmp_path / "dist/iOpenPod-2.1.4-Linux-x86_64.AppImage"
+    assert received.read_text(encoding="utf-8").splitlines() == [
+        "x86_64",
+        "2.1.4",
+        "--runtime-file",
+        str(runtime),
+        str(appdir),
+        str(output),
+    ]
+    assert (appdir / f"{package_app.APP_ID}.desktop").read_text(
+        encoding="utf-8"
+    ) == "desktop"
+    assert os.readlink(appdir / ".DirIcon") == f"{package_app.APP_ID}.png"
+    assert (appdir / ".DirIcon").read_text(encoding="utf-8") == "icon"
+    digest = hashlib.sha256(b"appimage").hexdigest()
+    assert output.with_name(output.name + ".sha256").read_text(encoding="utf-8") == (
+        f"{digest}  {output.name}\n"
+    )
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="AppImage builds are Linux-only")
+def test_linux_appimage_apprun_forwards_arguments_through_a_symlink(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tool, runtime, _ = _appimage_inputs(tmp_path)
+    monkeypatch.setattr(package_app, "ROOT", tmp_path)
+    monkeypatch.setattr(platform, "machine", lambda: "x86_64")
+    package_app.linux_appimage(tool, runtime)
+    link = tmp_path / "elsewhere/iopenpod"
+    link.parent.mkdir()
+    link.symlink_to(tmp_path / "build/iOpenPod.AppDir/AppRun")
+
+    result = subprocess.run(
+        [str(link), "--smoke-test", "two words"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+
+    assert result.stdout.splitlines() == ["--smoke-test", "two words"]
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="AppImage builds are Linux-only")
+def test_linux_appimage_replaces_a_leftover_appdir(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tool, runtime, _ = _appimage_inputs(tmp_path)
+    monkeypatch.setattr(package_app, "ROOT", tmp_path)
+    monkeypatch.setattr(platform, "machine", lambda: "x86_64")
+    stale = tmp_path / "build/iOpenPod.AppDir/stale.txt"
+    stale.parent.mkdir(parents=True)
+    stale.write_text("from an earlier run", encoding="utf-8")
+
+    package_app.linux_appimage(tool, runtime)
+    package_app.linux_appimage(tool, runtime)
+
+    assert not stale.exists()
+    assert (tmp_path / "build/iOpenPod.AppDir/AppRun").is_file()
+
+
+def test_linux_appimage_requires_staged_tree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(package_app, "ROOT", tmp_path)
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(platform, "machine", lambda: "x86_64")
+    with pytest.raises(ValueError, match="linux-stage"):
+        package_app.linux_appimage(tmp_path / "tool", tmp_path / "runtime")
+
+
+def test_linux_appimage_requires_build_tools(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, runtime, _ = _appimage_inputs(tmp_path)
+    monkeypatch.setattr(package_app, "ROOT", tmp_path)
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(platform, "machine", lambda: "x86_64")
+    with pytest.raises(ValueError, match="Missing AppImage build input"):
+        package_app.linux_appimage(tmp_path / "missing-tool", runtime)
+
+
+def test_linux_appimage_rejects_other_architectures(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(package_app, "ROOT", tmp_path)
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(platform, "machine", lambda: "aarch64")
+    with pytest.raises(ValueError, match="x86_64"):
+        package_app.linux_appimage(tmp_path / "tool", tmp_path / "runtime")
+
+
 @pytest.mark.parametrize(
     ("resource_lookup", "filename"),
     [
