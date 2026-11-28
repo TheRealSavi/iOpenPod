@@ -335,6 +335,58 @@ def stage_linux() -> Path:
     return destination
 
 
+def linux_appimage(appimagetool: Path, runtime: Path) -> Path:
+    """Wrap the staged Linux tree as a portable AppImage candidate.
+
+    The caller supplies pinned appimagetool and type2 runtime files so the build
+    never fetches an unpinned runtime implicitly.
+    """
+    if sys.platform != "linux" or platform.machine() != "x86_64":
+        raise ValueError("Build the AppImage from a native x86_64 Linux build")
+    staged = ROOT / "build/linux-root"
+    if not (staged / "lib/iopenpod/iOpenPod").is_file():
+        raise ValueError("Stage the Linux tree with linux-stage first")
+    for tool in (appimagetool, runtime):
+        if not tool.is_file():
+            raise ValueError(f"Missing AppImage build input: {tool}")
+    version = (staged / "version.txt").read_text(encoding="utf-8").strip()
+    appdir = ROOT / "build/iOpenPod.AppDir"
+    # The AppDir is derived entirely from the staged tree, so a leftover one from
+    # an earlier or failed run is safe to replace.
+    if appdir.exists():
+        shutil.rmtree(appdir)
+    shutil.copytree(staged, appdir, symlinks=True)
+    run = appdir / "AppRun"
+    run.write_text(
+        '#!/bin/sh\nHERE="$(dirname -- "$(readlink -f -- "$0")")"\n'
+        'exec "$HERE/lib/iopenpod/iOpenPod" "$@"\n',
+        encoding="utf-8",
+    )
+    run.chmod(0o755)
+    shutil.copy2(appdir / f"share/applications/{APP_ID}.desktop", appdir)
+    shutil.copy2(
+        appdir / f"share/icons/hicolor/256x256/apps/{APP_ID}.png",
+        appdir / f"{APP_ID}.png",
+    )
+    (appdir / ".DirIcon").symlink_to(f"{APP_ID}.png")
+    output = ROOT / f"dist/iOpenPod-{version}-Linux-x86_64.AppImage"
+    output.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run(
+        [
+            str(appimagetool),
+            "--runtime-file",
+            str(runtime),
+            str(appdir),
+            str(output),
+        ],
+        cwd=ROOT,
+        env={**os.environ, "ARCH": "x86_64", "VERSION": version},
+        check=True,
+    )
+    _write_checksum(output)
+    return output
+
+
 def _write_checksum(path: Path) -> None:
     with path.open("rb") as stream:
         digest = hashlib.file_digest(stream, "sha256").hexdigest()
@@ -588,6 +640,13 @@ def main() -> None:
         "--publisher-display-name", help="Override the saved publisher display name"
     )
     commands.add_parser("linux-stage")
+    appimage = commands.add_parser("linux-appimage")
+    appimage.add_argument(
+        "--appimagetool", required=True, type=Path, help="Pinned appimagetool"
+    )
+    appimage.add_argument(
+        "--runtime", required=True, type=Path, help="Pinned type2 runtime file"
+    )
     commands.add_parser("archive")
     commands.add_parser("check-version").add_argument("tag")
     args = parser.parse_args()
@@ -612,6 +671,8 @@ def main() -> None:
         )
     elif args.command == "linux-stage":
         print(stage_linux())
+    elif args.command == "linux-appimage":
+        print(linux_appimage(args.appimagetool, args.runtime))
     elif args.command == "archive":
         print(archive())
     elif args.tag != f"v{project_version()}":

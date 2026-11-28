@@ -555,6 +555,42 @@ needed Storage adaptation first. See [Snap removable media](https://snapcraft.io
 [hardware observation](https://snapcraft.io/docs/reference/interfaces/hardware-observe-interface/),
 and [UDisks2](https://snapcraft.io/docs/reference/interfaces/udisks2-interface/).
 
+### AppImage
+
+After `linux-stage`, the same tree can be packaged as an x86_64 AppImage. Pass in
+an [appimagetool](https://github.com/AppImage/appimagetool) binary and a
+[type2 runtime](https://github.com/AppImage/type2-runtime) file you have already
+downloaded. That way the build uses the runtime you chose instead of fetching the
+latest one:
+
+```shell
+uv run --locked --group packaging python scripts/package_app.py linux-appimage \
+  --appimagetool path/to/appimagetool --runtime path/to/runtime-x86_64
+dist/iOpenPod-<version>-Linux-x86_64.AppImage --smoke-test
+```
+
+Running the command again replaces `build/iOpenPod.AppDir`.
+
+The [AppImage workflow](../.github/workflows/appimage.yml) is started by hand. It
+downloads appimagetool 1.9.1 and the 20251108 runtime, checks their SHA-256 sums,
+builds the image, runs the smoke test and uploads the AppImage and its checksum as
+a workflow artifact. CI has no FUSE, so the smoke test runs the extracted payload
+rather than the mounted image. The AppImage is not attached to GitHub Releases;
+those still carry only the native archives from
+[ADR-0107](adr/0107-publish-only-native-release-archives.md).
+
+Like the tar.gz, the AppImage relies on the Host's media tools and X11/EGL
+libraries, and it needs glibc 2.39 or newer (the Ubuntu 24.04 build host). It
+differs from the tar.gz in two ways:
+
+- No automatic updates. The image is not a managed installation, so the updater
+  points to the release page, which offers the tar.gz rather than an AppImage.
+- Anything that needs the `pkexec` helper fails while the image is mounted: the
+  Classic bootloader USB permission setup, and the fallback used when normal USB or
+  SCSI access is denied. The helper runs as root, and root cannot read files inside
+  another user's FUSE mount. Start the AppImage with `--appimage-extract-and-run`
+  for those tasks, or use the tar.gz.
+
 ## Verification and publication
 
 All three desktop distributions include libusb-package 1.0.30.1 and its native
