@@ -58,6 +58,7 @@ from iPodDB.library.writing import WriteChecksum, WriteResources, WriteTarget
 from iPodDB.shared.chunk import EmptyChunkHeader
 from iPodDB.SQLiteDB.artifacts import SQLiteDatabaseSet
 from iPodDB.SQLiteDB.database import build_sqlite_databases
+from iPodDB.SQLiteDB.inputs import SQLiteContainer, SQLiteNativeMetadata
 
 
 def test_all_five_schemas_match_original_reference() -> None:
@@ -590,3 +591,35 @@ def test_media_browse_flags_do_not_turn_spoken_content_into_songs() -> None:
         data, "SELECT has_songs,has_music_videos,has_movies FROM album"
     ) == ((0, 0, 0),)
     assert sqlite_value(data, "SELECT has_songs FROM artist") == 0
+
+
+def test_dataset5_categories_preserve_video_movie_tv_and_rental_distinguished_kinds() -> (
+    None
+):
+    snapshot = LibrarySnapshot((Track(1, "Track", "Artist", "Album", 1000),))
+    data = build_sqlite_databases(
+        snapshot,
+        database_id=42,
+        checksum=WriteChecksum.NONE,
+        native=SQLiteNativeMetadata(
+            containers=(
+                SQLiteContainer(Playlist(11, "Videos"), dataset=5, category=1),
+                SQLiteContainer(Playlist(12, "Movies"), dataset=5, category=2),
+                SQLiteContainer(Playlist(13, "TV Shows"), dataset=5, category=3),
+                SQLiteContainer(Playlist(14, "Music"), dataset=5, category=4),
+                SQLiteContainer(Playlist(15, "Audiobooks"), dataset=5, category=5),
+                SQLiteContainer(Playlist(16, "Rentals"), dataset=5, category=7),
+            )
+        ),
+    ).library
+    assert sqlite_rows(
+        data,
+        "SELECT name,distinguished_kind,media_kinds FROM container WHERE distinguished_kind!=0 ORDER BY distinguished_kind",
+    ) == (
+        ("Videos", 1, 0),
+        ("Movies", 2, 0),
+        ("TV Shows", 3, 0),
+        ("Music", 4, 1),
+        ("Audiobooks", 5, 0),
+        ("Rentals", 7, 0),
+    )
