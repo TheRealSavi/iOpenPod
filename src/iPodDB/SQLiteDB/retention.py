@@ -73,7 +73,18 @@ _RETAIN_COLUMNS: dict[str, frozenset[str]] = {
             "has_been_shuffled",
         }
     ),
-    "container": frozenset({"workout_template_id", "smart_is_genius"}),
+    "container": frozenset(
+        {
+            "workout_template_id",
+            "smart_is_genius",
+            "distinguished_kind",
+            "is_hidden",
+            "media_kinds",
+            "smart_limit_kind",
+            "smart_evaluation_order",
+            "smart_enabled_only",
+        }
+    ),
     "location": frozenset(
         {"file_creator", "file_type", "num_dir_levels_file", "num_dir_levels_lib"}
     ),
@@ -328,6 +339,19 @@ def retain_database(
                         if name not in _RETAIN_COLUMNS.get(table, frozenset())
                         or name not in old
                     }
+                    if (
+                        table == "container"
+                        and old.get("smart_is_filtered")
+                        and "smart_criteria" in old
+                        and old["smart_criteria"] is None
+                    ):
+                        owned["smart_criteria"] = None
+                    if (
+                        table == "item"
+                        and "album_by_artist_order" in old
+                        and old["album_by_artist_order"] is None
+                    ):
+                        owned["album_by_artist_order"] = None
                     rows.append({**old, **owned})
             _replace_rows(retained, table, rows, column_names)
         retained.commit()

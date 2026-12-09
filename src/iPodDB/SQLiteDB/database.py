@@ -843,15 +843,11 @@ def _build_sqlite_databases(
             if container.date_modified
             else now,
             name_order=len(container_pids) * 100,
-            distinguished_kind=11
-            if container.podcast
-            else container.category
-            if container.category in (4, 5)
-            else 0,
+            distinguished_kind=11 if container.podcast else container.category,
             media_kinds=_combined_media_kinds(playlist.track_ids, media_kinds)
             if container.podcast
             else 0
-            if container.category == 5
+            if container.category in (1, 2, 3, 5, 7)
             else 1,
             hidden=container.hidden,
             description=playlist.description,

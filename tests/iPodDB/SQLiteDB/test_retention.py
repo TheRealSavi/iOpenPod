@@ -10,9 +10,14 @@ from tests.iPodDB.SQLiteDB.sqlite_test_support import (
     sqlite_value,
 )
 
+from iPodDB.library.playlists import Playlist, playlist_entries
 from iPodDB.library.writing import WriteChecksum
 from iPodDB.SQLiteDB.database import build_sqlite_databases
-from iPodDB.SQLiteDB.inputs import SQLiteNativeMetadata, SQLiteSource
+from iPodDB.SQLiteDB.inputs import (
+    SQLiteContainer,
+    SQLiteNativeMetadata,
+    SQLiteSource,
+)
 
 
 def test_refresh_retains_version_schema_and_unprojected_metadata() -> None:
@@ -335,3 +340,72 @@ def test_video_file_facts_survive_metadata_edits_but_not_media_replacement() -> 
         sqlite_value(replaced.library, "SELECT audio_language FROM video_info") is None
     )
     assert sqlite_rows(replaced.library, "SELECT * FROM video_characteristics") == ()
+
+
+def test_finder_container_flags_null_smart_criteria_and_album_by_artist_order_survive() -> (
+    None
+):
+    snapshot = sample_snapshot()
+    baseline = build_sqlite_databases(
+        snapshot,
+        database_id=42,
+        checksum=WriteChecksum.NONE,
+        native=SQLiteNativeMetadata(
+            containers=(
+                SQLiteContainer(
+                    Playlist(23, "Favourite Songs", entries=playlist_entries((7,))),
+                    criteria=b"SLst\x00\x01",
+                ),
+                SQLiteContainer(Playlist(90, "Movies"), dataset=5, category=2),
+                SQLiteContainer(Playlist(91, "Rentals"), dataset=5, category=7),
+            )
+        ),
+    )
+    connection = sqlite3.connect(":memory:")
+    connection.deserialize(baseline.library)
+    connection.executescript("""
+        UPDATE container SET smart_enabled_only=NULL WHERE pid=42;
+        UPDATE container SET smart_is_dynamic=1, smart_is_filtered=1, smart_criteria=NULL, smart_limit_kind=2, media_kinds=0 WHERE pid=23;
+        UPDATE container SET is_hidden=1, media_kinds=0, smart_limit_kind=2, smart_evaluation_order=7 WHERE pid IN (90, 91);
+        UPDATE item SET album_by_artist_order=NULL;
+    """)
+    connection.commit()
+    retained = (SQLiteSource("Library.itdb", connection.serialize()),)
+    connection.close()
+
+    result = build_sqlite_databases(
+        snapshot,
+        database_id=42,
+        checksum=WriteChecksum.NONE,
+        native=SQLiteNativeMetadata(
+            containers=(
+                SQLiteContainer(
+                    Playlist(23, "Favourite Songs", entries=playlist_entries((7,))),
+                    criteria=b"SLst\x00\x01",
+                ),
+                SQLiteContainer(Playlist(90, "Movies"), dataset=5, category=2),
+                SQLiteContainer(Playlist(91, "Rentals"), dataset=5, category=7),
+            )
+        ),
+        retained=retained,
+    )
+    assert (
+        sqlite_value(
+            result.library, "SELECT smart_enabled_only FROM container WHERE pid=42"
+        )
+        is None
+    )
+    assert sqlite_rows(
+        result.library,
+        "SELECT smart_criteria,smart_limit_kind,media_kinds FROM container WHERE pid=23",
+    ) == ((None, 2, 0),)
+    assert sqlite_rows(
+        result.library,
+        "SELECT pid,distinguished_kind,is_hidden,media_kinds,smart_limit_kind,smart_evaluation_order FROM container WHERE pid IN (90,91) ORDER BY pid",
+    ) == (
+        (90, 2, 1, 0, 2, 7),
+        (91, 7, 1, 0, 2, 7),
+    )
+    assert (
+        sqlite_value(result.library, "SELECT album_by_artist_order FROM item") is None
+    )
