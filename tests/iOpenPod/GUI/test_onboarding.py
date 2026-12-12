@@ -161,7 +161,13 @@ def test_language_menu_translates_every_page_and_keeps_unfinished_choices() -> N
     language = dialog.findChild(IconButton, "onboardingLanguage")
     assert language is not None and not language.icon().isNull()
     menu = language.menu()
-    assert {action.data() for action in menu.actions()} == {"system", "en", "de", "es"}
+    assert {action.data() for action in menu.actions()} == {
+        "system",
+        "en",
+        "de",
+        "es",
+        "ja",
+    }
     for index in reversed(range(_pages(dialog).count())):
         assert language.isVisibleTo(dialog)
         before = _page(dialog).findChild(QLabel, "dialogTitle")
