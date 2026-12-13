@@ -20,7 +20,7 @@ from dataclasses import replace
 from os import PathLike
 from pathlib import Path
 from threading import Event
-from typing import Protocol, cast
+from typing import TYPE_CHECKING, Protocol, cast
 
 import pytest
 from mutagen.mp3 import MP3
@@ -90,8 +90,8 @@ from iOpenPod.app.sync_execution import (
     SyncExecutor,
     SyncOptions,
     _draft,  # pyright: ignore[reportPrivateUsage]
-    _media_batches,  # pyright: ignore[reportPrivateUsage]
     _PreparedTrack,  # pyright: ignore[reportPrivateUsage]
+    _sized_media_batches,  # pyright: ignore[reportPrivateUsage]
     _song,  # pyright: ignore[reportPrivateUsage]
     preview_playlist_sync,
     review_playlist_sync,
@@ -148,6 +148,9 @@ from storage.host_directory import HostDirectoryEntry, LocalHostDirectory
 from storage.host_input import LocalHostFile
 from storage.media_processing import MediaToolError, MediaTools
 from storage.testing import VirtualStoragePlatform
+
+if TYPE_CHECKING:
+    from iOpenPod.app.media.stream_selection import MediaStreamSelection
 
 
 class _SyncArtworkFrame(Protocol):
@@ -633,14 +636,20 @@ class _Executor(SyncExecutor):
 
 
 def _host(
-    tmp_path: Path, *names: str, playlists: bool = False, payload: bytes | None = None
+    tmp_path: Path,
+    *names: str,
+    playlists: bool = False,
+    payload: bytes | None = None,
+    payloads: dict[str, bytes] | None = None,
 ) -> HostMediaLibrary:
     tracks: list[Track] = []
     sources: list[HostMediaSource] = []
     for index, name in enumerate(names, 100):
         path = tmp_path / f"{name}.m4a"
         path.write_bytes(
-            payload if payload is not None else f"Prepared media for {name}".encode()
+            (payloads or {}).get(name)
+            or payload
+            or f"Prepared media for {name}".encode()
         )
         observed = LocalHostFile.observe(HostPath(path))
         tracks.append(
@@ -1047,14 +1056,20 @@ def test_preparation_reports_all_concurrent_tracks(
 
 
 @pytest.mark.parametrize(
-    ("free_gib", "expected_counts"),
-    [(200, [2, 2, 1]), (399, [3, 2]), (400, [4, 1]), (800, [4, 1])],
+    ("free_gib", "expected_counts", "fits"),
+    [
+        (199, [1, 1, 1, 1, 1], False),
+        (200, [1, 1, 1, 1, 1], True),
+        (400, [2, 2, 1], True),
+        (800, [2, 2, 1], True),
+    ],
 )
-def test_track_batch_target_uses_quarter_of_free_space_up_to_100_gib(
+def test_track_batch_target_uses_eighth_of_free_space_up_to_50_gib(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     free_gib: int,
     expected_counts: list[int],
+    fits: bool,
 ) -> None:
     gib = 1024**3
     monkeypatch.setattr(sync_execution, "staging_free_bytes", lambda: free_gib * gib)
@@ -1065,8 +1080,105 @@ def test_track_batch_target_uses_quarter_of_free_space_up_to_100_gib(
         host = replace(
             host, sources=tuple(replace(s, size_bytes=25 * gib) for s in host.sources)
         )
-        batches = _media_batches(_request(device, host))
-        assert [len(batch) for batch in batches] == expected_counts
+        batches = _sized_media_batches(_request(device, host))
+        assert [len(batch.items) for batch in batches] == expected_counts
+        # Two batches stage at once only when each fits its budget (ADR-0307).
+        assert {batch.fits for batch in batches} == {fits}
+    finally:
+        device.coordinator.close()
+
+
+# Each negative case breaks exactly one condition of a predicted plain copy.
+_PLAIN_COPY_CASES = {
+    "m4a copy": True,
+    "mp3 copy": True,
+    "lossless suffix": False,
+    "raw aac suffix": False,
+    "bitrate": False,
+    "sample rate": False,
+    "normalize 44.1 kHz": False,
+    "retranscode lossy": False,
+    "spoken word": False,
+    "rockbox tags": False,
+    "video source": False,
+    "stream selection": False,
+}
+
+
+@pytest.mark.parametrize("case", list(_PLAIN_COPY_CASES))
+def test_plain_copies_are_budgeted_at_file_size(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    mb = 1_000_000
+    # Four 100 MB one-hour sources: 400 MB as copies, 691 MB each as decoded PCM.
+    monkeypatch.setattr(sync_execution, "staging_free_bytes", lambda: 8 * 400 * mb)
+    suffix = {"mp3 copy": "mp3", "lossless suffix": "flac", "raw aac suffix": "aac"}
+    extension = f".{suffix.get(case, 'm4a')}"
+    device = build_device(tmp_path)
+    try:
+        host = _host(tmp_path, "A", "B", "C", "D")
+        host = replace(
+            host,
+            sources=tuple(
+                replace(
+                    s,
+                    path=HostPath(s.path.path.with_suffix(extension)),
+                    size_bytes=100 * mb,
+                    kind=HostMediaFileKind.VIDEO if case == "video source" else s.kind,
+                )
+                for s in host.sources
+            ),
+            snapshot=replace(
+                host.snapshot,
+                tracks=tuple(
+                    replace(
+                        t,
+                        length_ms=3_600_000,
+                        bitrate_kbps=321 if case == "bitrate" else 256,
+                        media_types=(MediaType.AUDIOBOOK,)
+                        if case == "spoken word"
+                        else t.media_types,
+                        metadata=replace(
+                            t.metadata,
+                            location=str(
+                                Path(t.metadata.location).with_suffix(extension)
+                            ),
+                            sample_rate_hz={
+                                "sample rate": 96000,
+                                "normalize 44.1 kHz": 48000,
+                            }.get(case, 44100),
+                        ),
+                    )
+                    for t in host.snapshot.tracks
+                ),
+            ),
+        )
+        request = _request(device, host)
+        request = replace(
+            request,
+            settings=replace(
+                request.settings,
+                normalize_44100=case == "normalize 44.1 kHz",
+                retranscode_lossy=case == "retranscode lossy",
+            ),
+            options=replace(request.options, rockbox_metadata=case == "rockbox tags"),
+        )
+        if case == "stream selection":
+            # Only its presence matters to the estimate.
+            chosen = cast("MediaStreamSelection", object())
+            request = replace(
+                request,
+                plan=replace(
+                    request.plan,
+                    items=tuple(
+                        replace(item, stream_selection=chosen)
+                        for item in request.plan.items
+                    ),
+                ),
+            )
+        batches = _sized_media_batches(request)
+        expected = [4] if _PLAIN_COPY_CASES[case] else [1, 1, 1, 1]
+        assert [len(batch.items) for batch in batches] == expected
     finally:
         device.coordinator.close()
 

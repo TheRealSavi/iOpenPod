@@ -3,6 +3,9 @@
 - Status: Accepted
 - Date: 2026-11-20
 - Amends: ADR-0076, ADR-0087, ADR-0117 and ADR-0167
+- Amended by: [ADR-0307](0307-overlap-host-preparation-with-batch-publication.md)
+  (one eighth of free space up to 50 GiB; plain copies budgeted at file size;
+  the next batch's Host preparation overlaps publication)
 
 ## Context
 

@@ -17688,6 +17688,10 @@ Firmware verificado para la familia de actualización {family}: {firmware}.</tra
         <source>items</source>
         <translation>elementos</translation>
     </message>
+    <message>
+        <source>Temporary Host files prepared for a later batch could not all be removed. Close applications using the reported temporary files before removing them.</source>
+        <translation>No se pudieron eliminar todos los archivos temporales del equipo preparados para un lote posterior. Cierra las aplicaciones que usan los archivos temporales indicados antes de eliminarlos.</translation>
+    </message>
 </context>
 <context>
     <name>_DateCalendar</name>
