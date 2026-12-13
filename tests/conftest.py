@@ -65,3 +65,13 @@ def isolated_storage_writer_locks(
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(_WriterLease, "__init__", initialize_test_lease)
         yield
+
+
+@pytest.fixture(autouse=True)
+def _release_decoded_sync_helper() -> Iterator[None]:
+    """The decoded-helper slot is process-wide; do not carry it between tests."""
+
+    yield
+    from iOpenPod.app.library_sync_helper import release_decoded_sync_helper
+
+    release_decoded_sync_helper()

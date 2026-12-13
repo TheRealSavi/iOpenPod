@@ -1,7 +1,7 @@
 import hashlib
 import json
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from concurrent.futures import Future
 from dataclasses import replace
 from pathlib import Path
@@ -37,6 +37,7 @@ from iOpenPod.app.library_sync_helper import (
     SyncedTrack,
     publish_sync_helper,
 )
+from iOpenPod.app.media.fingerprint_codec import encode_fingerprint
 from iOpenPod.app.playlist_sync import PlaylistAssociation
 from iOpenPod.app.sync_plan import SyncPlanAction, prepare_sync_plan
 from iOpenPod.app.sync_track_details import track_tag_sha256
@@ -2141,3 +2142,75 @@ def test_invalid_playlist_associations_preserve_helper(
                 playlists=(PlaylistAssociation(100, 10),),
             )
         assert path.read_bytes() == payload
+
+
+def _stored_track(track_id: int, acoustic: str) -> IPodTrackFingerprint:
+    return IPodTrackFingerprint(
+        track_id,
+        track_id,
+        DevicePath(f"iPod_Control/Music/F00/T{track_id}.MP3"),
+        1,
+        0,
+        acoustic,
+        SyncDetails("2026-10-01", "song.flac", 1, 0, "flac", "mp3", True),
+    )
+
+
+def test_helper_encoder_reuses_stored_fingerprints_byte_identically(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    packed = ",".join(str(4_000_000_000 + number) for number in range(1000))
+    tracks = (_stored_track(1, packed), _stored_track(2, "1,2,3"), _stored_track(3, ""))
+
+    def encode(
+        values: tuple[IPodTrackFingerprint, ...], known: Mapping[str, str] | None = None
+    ) -> bytes:
+        return helper_module._encode_helper(  # pyright: ignore[reportPrivateUsage]
+            values, (), "a" * 64, updated_at="t", encoded_fingerprints=known
+        )
+
+    payload = encode(tracks)
+    loaded = helper_module._decode_helper(payload)  # pyright: ignore[reportPrivateUsage]
+    assert loaded.encoded_fingerprints.keys() == {packed, "1,2,3", ""}
+    fresh = encode_fingerprint
+    calls: list[str] = []
+
+    def counting(value: str) -> str:
+        calls.append(value)
+        return fresh(value)
+
+    monkeypatch.setattr(helper_module, "encode_fingerprint", counting)
+    assert encode(loaded.tracks, loaded.encoded_fingerprints) == payload
+    assert calls == []
+    changed_value = packed + ",5"
+    changed = (replace(loaded.tracks[0], acoustic_fingerprint=changed_value),)
+    reused = encode((*changed, *loaded.tracks[1:]), loaded.encoded_fingerprints)
+    assert calls == [changed_value]
+    monkeypatch.undo()
+    assert reused == encode((*changed, *loaded.tracks[1:]))
+
+
+@pytest.mark.parametrize("source", ["older_version", "non_canonical_text"])
+def test_helper_re_encodes_fingerprints_the_encoder_did_not_write(source: str) -> None:
+    payload = helper_module._encode_helper(  # pyright: ignore[reportPrivateUsage]
+        (_stored_track(1, "1,2,3"),), (), "a" * 64, updated_at="t"
+    )
+    document = json.loads(payload)
+    if source == "older_version":
+        document["version"] = 6
+        del document["playlists"]
+    else:
+        document["tracks"][0]["acoustic_fingerprint"] = "001,2,3"
+    records = {
+        key: document[key]
+        for key in ("tracks", "images", "playlists")
+        if key in document
+    }
+    document["catalog_sha256"] = hashlib.sha256(
+        helper_module._canonical_json(records)  # pyright: ignore[reportPrivateUsage]
+    ).hexdigest()
+    loaded = helper_module._decode_helper(  # pyright: ignore[reportPrivateUsage]
+        helper_module._canonical_json(document)  # pyright: ignore[reportPrivateUsage]
+    )
+    assert loaded.tracks[0].acoustic_fingerprint == "1,2,3"
+    assert loaded.encoded_fingerprints == {}
