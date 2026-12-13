@@ -109,7 +109,8 @@ def test_new_windows_inherit_the_wayland_icon_engine(
         QApplication.setWindowIcon(previous)
 
 
-@pytest.mark.parametrize("platform", ["windows", "cocoa", "xcb", "offscreen"])
+# Cocoa deliberately receives only the largest raster (ADR-0311).
+@pytest.mark.parametrize("platform", ["windows", "xcb", "offscreen"])
 def test_non_wayland_icons_keep_original_pixels(
     monkeypatch: pytest.MonkeyPatch, platform: str
 ) -> None:
@@ -154,3 +155,25 @@ def test_wayland_client_decoration_paints_original_colors(
         images.append(image)
 
     assert images[0] == images[1]
+
+
+def test_cocoa_application_icon_is_the_largest_raster_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Cocoa converts only the first QIcon representation for the Dock (ADR-0311).
+    _runtime(monkeypatch, "cocoa", "6.9.3")
+
+    icon = icon_module.application_icon()
+
+    assert icon.availableSizes() == [QSize(256, 256)]
+
+
+@pytest.mark.parametrize("platform", ["xcb", "windows", "wayland"])
+def test_other_platforms_keep_every_icon_size(
+    monkeypatch: pytest.MonkeyPatch, platform: str
+) -> None:
+    _runtime(monkeypatch, platform, "6.9.3")
+
+    icon = icon_module.application_icon()
+
+    assert sorted(size.width() for size in icon.availableSizes()) == list(SIZES)

@@ -49,12 +49,22 @@ class _WaylandWindowIconEngine(QIconEngine):
         return QPixmap.fromImage(image, Qt.ImageConversionFlag.NoFormatConversion)
 
 
+_ICON_DIRECTORY = Path(__file__).parents[2] / "assets" / "icons"
+_ICON_SIZES = (16, 24, 32, 48, 64, 128, 256)
+
+
 def _source_icon() -> QIcon:
-    directory = Path(__file__).parents[2] / "assets" / "icons"
     icon = QIcon()
-    for size in (16, 24, 32, 48, 64, 128, 256):
-        icon.addFile(str(directory / f"icon-{size}.png"))
+    for size in _ICON_SIZES:
+        icon.addFile(str(_ICON_DIRECTORY / f"icon-{size}.png"))
     return icon
+
+
+def _largest_source_icon() -> QIcon:
+    # Qt's Cocoa application icon keeps only the first representation of a
+    # multi-size QIcon (16 px with Qt 6.9), so the Dock upscaled a 16 px tile.
+    # Hand Cocoa the largest raster alone; AppKit downsamples it. See ADR-0311.
+    return QIcon(str(_ICON_DIRECTORY / f"icon-{max(_ICON_SIZES)}.png"))
 
 
 def application_pixmap(logical_size: int, device_pixel_ratio: float) -> QPixmap:
@@ -63,7 +73,9 @@ def application_pixmap(logical_size: int, device_pixel_ratio: float) -> QPixmap:
 
 
 def application_icon() -> QIcon:
-    """Return the native window icon, including the known Qt Wayland workaround."""
+    """Return the native window icon, including known Qt Cocoa and Wayland workarounds."""
+    if QGuiApplication.platformName() == "cocoa":
+        return _largest_source_icon()
     icon = _source_icon()
     if (
         QGuiApplication.platformName().startswith("wayland")
