@@ -4,7 +4,7 @@ from collections.abc import Iterator
 
 import pytest
 from PySide6.QtWidgets import QMenu, QWidget
-from tests.iOpenPod.GUI.application_shell_test_support import build_context
+from tests.iOpenPod.GUI.application_shell_test_support import build_context, submenu
 
 from iOpenPod.GUI.widgets import track_actions
 from iOpenPod.GUI.widgets.track_actions import TrackActions, TrackSelection
@@ -41,11 +41,9 @@ def _destinations(actions: TrackActions) -> QMenu:
         (_TRACKS[1], _TRACKS[0], _TRACKS[1]), actions.workspace.edit_revision
     )
     menu = actions.build_menu(selection)
-    destinations = next(
-        action for action in menu.actions() if action.text() == "Add to Playlist"
-    ).menu()
-    assert isinstance(destinations, QMenu)
-    return destinations
+    return submenu(
+        next(action for action in menu.actions() if action.text() == "Add to Playlist")
+    )
 
 
 @pytest.mark.parametrize(
@@ -96,23 +94,19 @@ def test_destinations_filter_and_nest_playlists_with_only_leaf_actions(
         "Empty Folder",
     ]
     assert root[1].isSeparator()
-    trips = root[2].menu()
-    assert isinstance(trips, QMenu)
+    trips = submenu(root[2])
     assert [action.text() for action in trips.actions()] == ["Coast", "Summer"]
-    summer = trips.actions()[1].menu()
-    assert isinstance(summer, QMenu)
+    summer = submenu(trips.actions()[1])
     assert [action.text() for action in summer.actions()] == ["Coast"]
-    empty = root[4].menu()
-    assert isinstance(empty, QMenu) and not empty.actions()
+    empty = submenu(root[4])
+    assert not empty.actions()
 
     for folder in (trips, summer, empty):
         folder.menuAction().trigger()
     assert workspace.playlists == source and not workspace.dirty
 
     for name in path[:-1]:
-        submenu = next(item for item in menu.actions() if item.text() == name).menu()
-        assert isinstance(submenu, QMenu)
-        menu = submenu
+        menu = submenu(next(item for item in menu.actions() if item.text() == name))
     destination = next(item for item in menu.actions() if item.text() == path[-1])
     assert not isinstance(destination.menu(), QMenu) and destination.isEnabled()
     destination.trigger()
@@ -163,11 +157,9 @@ def test_folders_can_cascade_many_levels(actions: TrackActions) -> None:
     )
     menu = _destinations(actions)
     for number in range(depth):
-        submenu = next(
-            item for item in menu.actions() if item.text() == f"Folder {number}"
-        ).menu()
-        assert isinstance(submenu, QMenu)
-        menu = submenu
+        menu = submenu(
+            next(item for item in menu.actions() if item.text() == f"Folder {number}")
+        )
     assert [item.text() for item in menu.actions()] == ["Leaf"]
     menu.actions()[0].trigger()
     leaf = actions.workspace.playlist(depth)

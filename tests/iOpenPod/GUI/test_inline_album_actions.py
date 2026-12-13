@@ -1,5 +1,7 @@
 """Inline track cells use the same Library actions as the normal Track table."""
 
+import sys
+
 import pytest
 from PySide6.QtCore import QItemSelectionModel, Qt
 from PySide6.QtTest import QTest
@@ -236,13 +238,19 @@ def test_physical_shortcuts_use_the_focused_album_or_inline_track(focus: str) ->
         )
         playback = context.playback_controller
         playback.enqueue(tracks[0])
-        QTest.keyClick(view, Qt.Key.Key_Q, Qt.KeyboardModifier.ControlModifier)
+        # Queue shortcuts use physical Control on macOS, where Qt calls it Meta.
+        queue_modifier = (
+            Qt.KeyboardModifier.MetaModifier
+            if sys.platform == "darwin"
+            else Qt.KeyboardModifier.ControlModifier
+        )
+        QTest.keyClick(view, Qt.Key.Key_Q, queue_modifier)
         assert tuple(entry.track for entry in playback.queue_model.entries) == expected
         playback.enqueue(tracks[-1])
         QTest.keyClick(
             view,
             Qt.Key.Key_Q,
-            Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier,
+            queue_modifier | Qt.KeyboardModifier.ShiftModifier,
         )
         assert tuple(entry.track for entry in playback.queue_model.entries) == (
             *expected,

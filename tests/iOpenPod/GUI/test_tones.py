@@ -1,5 +1,6 @@
 """Tone navigation, single-Track action and review before saving."""
 
+import sys
 from dataclasses import replace
 
 import pytest
@@ -117,7 +118,12 @@ def test_page_displays_saved_content_names_and_preview_state(
         tree.setCurrentItem(custom)
         assert find_widget(page, QPushButton, "tonePreview").isEnabled()
         tree.setFocus()
-        QTest.keyClick(tree, Qt.Key.Key_Return)
+        # Item views activate on Return, but on macOS on Command+O (Qt's
+        # Control): Return there edits, as in Finder.
+        if sys.platform == "darwin":
+            QTest.keyClick(tree, Qt.Key.Key_O, Qt.KeyboardModifier.ControlModifier)
+        else:
+            QTest.keyClick(tree, Qt.Key.Key_Return)
         assert played == [NOTES]
         controller.view = ExtrasCatalog()
         controller.current = None

@@ -2,6 +2,7 @@
 
 from collections.abc import Iterator
 from dataclasses import replace
+from threading import Event
 
 import pytest
 from tests.iOpenPod.GUI.application_shell_test_support import APPLICATION, tracks
@@ -16,8 +17,9 @@ from tests.iOpenPod.playback_test_support import FakePlaybackBackend
 
 from iOpenPod.app.library_workspace import LibraryWorkspace, TrackUpdate
 from iOpenPod.app.lyrics_controller import LyricsController, LyricsState
+from iOpenPod.app.playback.backend import PlaybackSource
 from iOpenPod.app.playback_controller import PlaybackController
-from iPodDB.library import LibrarySnapshot, TrackFieldEdit, TrackMetadata
+from iPodDB.library import LibrarySnapshot, Track, TrackFieldEdit, TrackMetadata
 
 type System = tuple[
     LyricsController, PlaybackController, LibraryWorkspace, SourceProvider
@@ -122,23 +124,37 @@ def test_database_lyrics_are_used_when_file_has_none(system: System) -> None:
 
 @pytest.mark.parametrize("clear_session", [False, True])
 def test_completed_but_undelivered_read_cannot_replace_new_current_track(
-    system: System, clear_session: bool
+    system: System, clear_session: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    controller, playback, _workspace, _provider = system
+    controller, playback, _workspace, provider = system
     first, second = tracks(2)
     second = replace(second, metadata=TrackMetadata(lyrics="Second track"))
+    # Hold the second read so its own result cannot arrive in the same turn.
+    second_read = Event()
+    open_source = provider.open_playback_source
+
+    def open_after_release(track: Track) -> PlaybackSource:
+        if track.track_id == second.track_id:
+            assert second_read.wait(5)
+        return open_source(track)
+
+    monkeypatch.setattr(provider, "open_playback_source", open_after_release)
     controller.set_active(True)
     playback.enqueue(first)
     # Finish the worker, but deliberately leave its queued result undelivered.
     finish_lyrics_workers(controller)
-    if clear_session:
-        playback.clear_session()
-    else:
-        playback.play_now((second,))
-    APPLICATION.processEvents()
-    assert controller.text == ("" if clear_session else "Second track")
+    try:
+        if clear_session:
+            playback.clear_session()
+        else:
+            playback.play_now((second,))
+        APPLICATION.processEvents()
+        assert controller.text == ("" if clear_session else "Second track")
+        if not clear_session:
+            assert controller.state is LyricsState.LOADING
+    finally:
+        second_read.set()
     if not clear_session:
-        assert controller.state is LyricsState.LOADING
         settle(controller)
     assert controller.state is (
         LyricsState.NO_TRACK if clear_session else LyricsState.READY

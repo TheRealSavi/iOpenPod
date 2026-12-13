@@ -1,7 +1,7 @@
 """Shared pointer and box-selection behavior for Library card grids."""
 
 from PySide6.QtCore import QEvent, QModelIndex, Qt
-from PySide6.QtGui import QMouseEvent
+from PySide6.QtGui import QKeyEvent, QMouseEvent
 from PySide6.QtWidgets import QWidget
 
 from iOpenPod.GUI.widgets.equalized_grid import EqualizedGridView
@@ -13,6 +13,16 @@ class SelectionGridView(EqualizedGridView):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._unmodified_box_select_blocked = False
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        # Qt activates on Return except on macOS, where Return edits as in
+        # Finder. Cards are not editable: Return opens them on every platform.
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            if self.currentIndex().isValid():
+                self.activated.emit(self.currentIndex())
+            event.ignore()
+            return
+        super().keyPressEvent(event)
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
         if (

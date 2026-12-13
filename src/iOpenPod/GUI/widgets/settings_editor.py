@@ -141,13 +141,17 @@ class ScopedSettingBinding[Value](QObject):
             )
 
     def _set_enabled(self, enabled: bool) -> None:
-        if not enabled and self._combo.hasFocus():
+        # Compare the window's focus widget, as Qt does, not hasFocus(): an
+        # inactive window, such as one whose combo popup just closed, still
+        # moves its focus widget when that widget is disabled.
+        window = self._combo.window()
+        if not enabled and window.focusWidget() is self._combo:
             # Disabling the focused control otherwise walks focus through every
             # remaining control, scrolling the form to the bottom. Its row can
             # hold focus until editing resumes without adding a Tab stop.
             self._row.setFocus()
         self._combo.setEnabled(enabled)
-        if enabled and self._row.hasFocus():
+        if enabled and window.focusWidget() is self._row:
             self._row.control.setFocus()
 
     def _selected(self, index: int) -> None:

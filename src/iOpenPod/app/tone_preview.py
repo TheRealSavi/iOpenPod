@@ -89,10 +89,10 @@ class TonePreview(QObject):
         if self._sink is None:
             return
         if state.value == QAudio.State.IdleState.value:
-            QTimer.singleShot(0, self.stop)
+            QTimer.singleShot(0, self, self.stop)
         elif (
             state.value == QAudio.State.StoppedState.value
             and self._sink.error().value != QAudio.Error.NoError.value
         ):
             self.failed.emit("The audio output could not play this preview.")
-            QTimer.singleShot(0, self.stop)
+            QTimer.singleShot(0, self, self.stop)

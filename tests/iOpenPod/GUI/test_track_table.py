@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QStyleOptionViewItem,
 )
 from pytest import MonkeyPatch
+from tests.iOpenPod.GUI.application_shell_test_support import submenu
 
 from iOpenPod.app.artwork_controller import ArtworkController
 from iOpenPod.app.core.settings.service import SettingsService
@@ -170,7 +171,7 @@ def test_column_menu_matches_the_original_task_oriented_structure() -> None:
             "Reset Columns",
         )
 
-        add_menu = _submenu(_action(menu, "Add Column"))
+        add_menu = submenu(_action(menu, "Add Column"))
         assert _labels(add_menu) == (
             "Core Metadata",
             "Playback and Stats",
@@ -188,9 +189,9 @@ def test_column_menu_matches_the_original_task_oriented_structure() -> None:
             "Playlist",
         )
 
-        core_menu = _submenu(_action(add_menu, "Core Metadata"))
-        playback_menu = _submenu(_action(add_menu, "Playback and Stats"))
-        quality_menu = _submenu(_action(add_menu, "Audio Quality"))
+        core_menu = submenu(_action(add_menu, "Core Metadata"))
+        playback_menu = submenu(_action(add_menu, "Playback and Stats"))
+        quality_menu = submenu(_action(add_menu, "Audio Quality"))
         assert "Album Artist" in _labels(core_menu)
         assert "Composer" in _labels(core_menu)
         assert "Unscrobbled Plays" in _labels(playback_menu)
@@ -204,8 +205,8 @@ def test_column_menu_matches_the_original_task_oriented_structure() -> None:
         updated = table.build_column_menu(_header_position(table, TrackColumn.TITLE))
         title_hide = _action(updated, 'Hide "Title"')
         assert not title_hide.isEnabled()
-        updated_add_menu = _submenu(_action(updated, "Add Column"))
-        core_menu = _submenu(_action(updated_add_menu, "Core Metadata"))
+        updated_add_menu = submenu(_action(updated, "Add Column"))
+        core_menu = submenu(_action(updated_add_menu, "Core Metadata"))
         _action(core_menu, "Artist").trigger()
         assert not table.isColumnHidden(TrackColumn.ARTIST)
     finally:
@@ -229,7 +230,7 @@ def test_column_menu_resize_actions_fit_visible_content_and_persist() -> None:
         for column in TrackColumn:
             table.setColumnHidden(column, False)
         complete = table.build_column_menu(_header_position(table, TrackColumn.ARTIST))
-        add_menu = _submenu(_action(complete, "Add Column"))
+        add_menu = submenu(_action(complete, "Add Column"))
         placeholder = _action(add_menu, "(all columns shown)")
         assert not placeholder.isEnabled()
     finally:
@@ -274,8 +275,8 @@ def test_artwork_is_a_real_configurable_column_with_its_own_delegate() -> None:
 
         table.set_column_visible(TrackColumn.ARTWORK, False)
         menu = table.build_column_menu(_header_position(table, TrackColumn.TITLE))
-        add_menu = _submenu(_action(menu, "Add Column"))
-        artwork_menu = _submenu(_action(add_menu, "Artwork"))
+        add_menu = submenu(_action(menu, "Add Column"))
+        artwork_menu = submenu(_action(add_menu, "Artwork"))
         _action(artwork_menu, "Artwork").trigger()
 
         assert not table.isColumnHidden(TrackColumn.ARTWORK)
@@ -754,9 +755,3 @@ def _labels(menu: QMenu) -> tuple[str | None, ...]:
 
 def _action(menu: QMenu, text: str) -> QAction:
     return next(action for action in menu.actions() if action.text() == text)
-
-
-def _submenu(action: QAction) -> QMenu:
-    menu = action.menu()
-    assert isinstance(menu, QMenu)
-    return menu

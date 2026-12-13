@@ -32,7 +32,11 @@ from PySide6.QtWidgets import (
     QWidget,
     QWidgetAction,
 )
-from tests.iOpenPod.GUI.application_shell_test_support import APPLICATION, build_context
+from tests.iOpenPod.GUI.application_shell_test_support import (
+    APPLICATION,
+    build_context,
+    submenu,
+)
 from tests.iOpenPod.GUI.test_compact_top_bar import (
     _active_ipod,  # pyright: ignore[reportPrivateUsage]
 )
@@ -1141,8 +1145,7 @@ def test_table_and_grid_menus_resolve_full_selection_and_keep_playlist_occurrenc
             a.text() for a in actions.build_menu(album_selection).actions()
         ]
         menu = actions.build_menu(album_selection)
-        ratings = next(a.menu() for a in menu.actions() if a.text() == "Rating")
-        assert isinstance(ratings, QMenu)
+        ratings = submenu(next(a for a in menu.actions() if a.text() == "Rating"))
         next(a for a in ratings.actions() if a.text() == "★★★★").trigger()
         assert tuple(t.rating for t in context.library_workspace.tracks) == (80, 80, 0)
         assert tuple(t.rating for t in context.track_model.tracks) == (80, 80, 0)
