@@ -1374,6 +1374,7 @@ def _prepare(
                 photos=photos_bytes,
                 sqlite=sqlite,
                 genius=genius,
+                itunes_document=checked_document,
             ),
         )
     except iPodDBWriteError as error:

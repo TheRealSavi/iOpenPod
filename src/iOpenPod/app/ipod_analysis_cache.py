@@ -8,7 +8,10 @@ import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, cast
 
-from iOpenPod.app.media.fingerprint_codec import decode_fingerprint, encode_fingerprint
+from iOpenPod.app.media.fingerprint_codec import (
+    FingerprintMemo,
+    decode_fingerprint,
+)
 from storage import DevicePath
 
 if TYPE_CHECKING:
@@ -54,6 +57,7 @@ class IPodAnalysisCache:
         self._last_save = time.monotonic()
         self._loaded = False
         self._revision: tuple[int, int, int, int] | None = None
+        self._memo = FingerprintMemo()
 
     def load(self) -> None:
         try:
@@ -104,6 +108,7 @@ class IPodAnalysisCache:
 
     def _clear(self) -> None:
         self._records.clear()
+        self._memo = FingerprintMemo()
         self._dirty = False
         self._loaded = False
 
@@ -126,7 +131,9 @@ class IPodAnalysisCache:
             not force and time.monotonic() - self._last_save < _CHECKPOINT_SECONDS
         ):
             return
-        records = [_encode(record) for record in self._records.values()]
+        self._memo.begin()
+        records = [_encode(record, self._memo) for record in self._records.values()]
+        self._memo.commit()
         payload = _json(
             {
                 "version": 2,
@@ -142,14 +149,14 @@ class IPodAnalysisCache:
         self._last_save = time.monotonic()
 
 
-def _encode(record: IPodAnalysisRecord) -> list[object]:
+def _encode(record: IPodAnalysisRecord, memo: FingerprintMemo) -> list[object]:
     return [
         record.kind,
         str(record.identity),
         str(record.path),
         record.size_bytes,
         record.modified_ns,
-        encode_fingerprint(record.fingerprint)
+        memo.encode(record.fingerprint)
         if record.kind != "image" and record.fingerprint
         else record.fingerprint,
         record.no_audio,

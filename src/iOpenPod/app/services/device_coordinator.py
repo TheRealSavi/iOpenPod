@@ -2900,7 +2900,9 @@ class DeviceCoordinator:
                 )
             # Construct the next authoritative source before touching the device.
             updated_source = IPodLibrary.parse(
-                prepared.itunes, device_time=active.library_source.device_time
+                prepared.itunes,
+                device_time=active.library_source.device_time,
+                document=prepared.itunes_document,
             ).with_phase_playlist(
                 next(
                     (p.playlist_id for p in prepared.snapshot.playlists if p.is_phase),

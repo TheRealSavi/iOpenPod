@@ -20,6 +20,7 @@ from iOpenPod.app.library_sync_helper import (
     LIBRARY_SYNC_HELPER_PATH,
     IPodTrackFingerprint,
 )
+from iOpenPod.app.media import fingerprint_codec
 from iOpenPod.app.media.fingerprint_codec import decode_fingerprint, encode_fingerprint
 from storage import AtomicHostFile, DevicePath, HostPath, Storage
 from storage.testing import VirtualStoragePlatform
@@ -43,8 +44,11 @@ def large_catalog(
     encoder = cache(encode_fingerprint)
     decoder = cache(decode_fingerprint)
     for module in (host_media_library, ipod_analysis_cache, library_sync_helper):
-        monkeypatch.setattr(module, "encode_fingerprint", encoder)
+        if hasattr(module, "encode_fingerprint"):
+            monkeypatch.setattr(module, "encode_fingerprint", encoder)
         monkeypatch.setattr(module, "decode_fingerprint", decoder)
+    # The caches encode through FingerprintMemo, which calls the codec's function.
+    monkeypatch.setattr(fingerprint_codec, "encode_fingerprint", encoder)
     monkeypatch.setattr(
         library_sync_helper,
         "normalize_fpcalc_fingerprint",

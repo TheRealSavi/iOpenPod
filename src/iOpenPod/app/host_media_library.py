@@ -38,7 +38,7 @@ from iOpenPod.app.host_playlists import (
 )
 from iOpenPod.app.media.container_artwork import container_artwork
 from iOpenPod.app.media.content_type import classify_content_type
-from iOpenPod.app.media.fingerprint_codec import decode_fingerprint, encode_fingerprint
+from iOpenPod.app.media.fingerprint_codec import FingerprintMemo, decode_fingerprint
 from iOpenPod.app.media.image_pixels import rgb_image
 from iOpenPod.app.media.inspection import MediaInspectionError, MediaInspector
 from iOpenPod.app.media.models import MediaTag
@@ -89,6 +89,7 @@ _MAX_DIRECTORY_WORKERS = 4
 _DISCOVERY_PROGRESS_INTERVAL = 0.1
 _READING_PROGRESS_INTERVAL = 0.1
 _CACHE_CHECKPOINT_INTERVAL = 30.0
+_CACHE_CHECKPOINT_INTERVAL_MAX = 300.0
 _FINGERPRINT_WARNING = (
     "Acoustic fingerprint unavailable; this file can still be selected for Add: "
 )
@@ -852,6 +853,7 @@ class HostMediaScanner:
         self._cache_revision: tuple[int, int, int, int] | None = None
         self._cache_loaded = False
         self._cache_dirty = False
+        self._fingerprint_memo = FingerprintMemo()
 
     def scan(
         self,
@@ -900,10 +902,12 @@ class HostMediaScanner:
         retained: dict[str, _CachedRecord] | None = None
         retained_artwork: dict[str, _ArtworkReference] = {}
         last_cache_save = perf_counter()
+        checkpoint_interval = _CACHE_CHECKPOINT_INTERVAL
         completed_records = 0
 
         def retain(record: _CachedRecord) -> None:
             nonlocal last_cache_save, completed_records, retained, retained_artwork
+            nonlocal checkpoint_interval
             if self._cache_file is None:
                 return
             if retained is None:
@@ -923,9 +927,15 @@ class HostMediaScanner:
             retained[_path_identity(record.path.path)] = record
             completed_records += 1
             now = perf_counter()
-            if now - last_cache_save >= _CACHE_CHECKPOINT_INTERVAL:
+            if now - last_cache_save >= checkpoint_interval:
                 self._store_cache(retained.values(), retained_artwork.values())
-                last_cache_save = now
+                last_cache_save = perf_counter()
+                # Checkpoints rewrite the whole catalog: keep their share of the
+                # scan bounded (~10%) as the library grows.
+                checkpoint_interval = min(
+                    _CACHE_CHECKPOINT_INTERVAL_MAX,
+                    max(_CACHE_CHECKPOINT_INTERVAL, 10 * (last_cache_save - now)),
+                )
 
         try:
             records, inspection_issues, reused, inspected = _inspect_selected_files(
@@ -1519,7 +1529,10 @@ class HostMediaScanner:
         self._cache_loaded = True
         self._cache_dirty = True
         try:
-            self._cache_file.replace_bytes(_encode_cache(ordered, ordered_artwork))
+            self._fingerprint_memo.begin()
+            payload = _encode_cache(ordered, ordered_artwork, self._fingerprint_memo)
+            self._fingerprint_memo.commit()
+            self._cache_file.replace_bytes(payload)
             self._cache_revision = self._cache_file.revision()
             self._cache_dirty = False
         except (OSError, StorageError, HostMediaScanError, ValueError):
@@ -3255,8 +3268,9 @@ def _build_library(
 def _encode_cache(
     records: tuple[_CachedRecord, ...],
     folder_artwork: tuple[_ArtworkReference, ...],
+    memo: FingerprintMemo,
 ) -> bytes:
-    entries = [_record_document(record) for record in records]
+    entries = [_record_document(record, memo) for record in records]
     catalog = _canonical_json(entries)
     artwork_entries = [
         {
@@ -3395,7 +3409,7 @@ def _folder_artwork_from_records(
     )
 
 
-def _record_document(record: _CachedRecord) -> dict[str, object]:
+def _record_document(record: _CachedRecord, memo: FingerprintMemo) -> dict[str, object]:
     if isinstance(record, _CachedTrackRecord):
         if record.kind not in (HostMediaFileKind.AUDIO, HostMediaFileKind.VIDEO):
             raise HostMediaScanError("A cached Track needs an audio or video kind")
@@ -3419,7 +3433,7 @@ def _record_document(record: _CachedRecord) -> dict[str, object]:
             "length_ms": record.length_ms,
             "bitrate_kbps": record.bitrate_kbps,
             "sample_rate_hz": record.sample_rate_hz,
-            "acoustic_fingerprint": encode_fingerprint(record.acoustic_fingerprint)
+            "acoustic_fingerprint": memo.encode(record.acoustic_fingerprint)
             if record.acoustic_fingerprint
             else "",
             "metadata_complete": record.metadata_complete,
