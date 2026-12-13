@@ -14752,7 +14752,7 @@ Playlists: %3</translation>
     </message>
     <message>
         <source>Output size limits must be positive.</source>
-        <translation>Die Größenbegrenzungen der Ausgabe müssen größer als null sein.</translation>
+        <translation type="vanished">Die Größenbegrenzungen der Ausgabe müssen größer als null sein.</translation>
     </message>
     <message>
         <source>Photo &quot;{path}&quot; was prepared using temporary disk space because the memory budget was reached.</source>
@@ -17687,6 +17687,10 @@ Verifizierte Firmware für Updater-Familie {family}: {firmware}.</translation>
     <message>
         <source>items</source>
         <translation>Einträge</translation>
+    </message>
+    <message>
+        <source>Output size limits must be positive, and the append shard size must not exceed the artwork file size limit.</source>
+        <translation>Die Größenbegrenzungen der Ausgabe müssen größer als null sein, und die Größe, bis zu der eine Bilddatei erweitert wird, darf die Größenbegrenzung für Bilddateien nicht überschreiten.</translation>
     </message>
 </context>
 <context>

@@ -587,7 +587,14 @@ ownership when projecting the Library.
 allocation. `SourceFile` supplies exact bytes and their fingerprint for an existing
 file being extended or used to generate missing timed representations. A full
 shard can otherwise be retained without reading its bytes; a
-partially full shard requires its verified prefix. Allocation uses only the
+partially full shard requires its verified prefix. A retained cover shard is extended only
+while it is below `WriteTarget.append_shard_bytes` (32 MiB by default); larger
+shards are neither captured nor rewritten and allocation moves to the next number.
+A format with 64 shards stops adding files and extends its newest shard instead,
+which is then captured whatever its size below `max_artwork_file_bytes`. One rule,
+`appendable_shard_paths`, drives both allocation and capture
+([ADR-0304](adr/0304-start-a-new-cover-shard-instead-of-rewriting-large-ones.md)).
+Allocation uses only the
 `F<format>_<shard>.ithmb` policy, checks case-insensitive collisions, and never
 compacts, reuses holes, or deletes files. Changed file outputs include the complete
 prefix plus zero-filled frame alignment and appended images. Reserved artwork paths

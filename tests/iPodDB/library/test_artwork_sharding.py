@@ -26,6 +26,7 @@ from iPodDB.library import (
     CoverPixelFormat,
     FileDependency,
     IPodLibrary,
+    LibrarySnapshot,
     SourceFile,
     WriteResources,
     content_sha256,
@@ -133,6 +134,7 @@ def test_fresh_shards_reload_and_append_without_changing_retained_images(
         TARGET,
         cover_formats=(COVER, PADDED_COVER),
         max_artwork_file_bytes=limit,
+        append_shard_bytes=limit,
     )
     desired = replace(
         source.snapshot,
@@ -192,3 +194,120 @@ def test_fresh_shards_reload_and_append_without_changing_retained_images(
     _assert_references(final, combined, 8, limit)
     assert source.serialize() == original
     assert reloaded.serialize() == retained
+
+
+@pytest.mark.parametrize(("threshold", "rolled"), [(121, False), (120, True)])
+def test_append_threshold_rolls_large_shards_without_rewriting_them(
+    threshold: int, rolled: bool
+) -> None:
+    # Five 24-byte F1060 frames make F1060_1 120 bytes; F1055_1 is 160.
+    source = _source()
+    target = replace(TARGET, cover_formats=(COVER, PADDED_COVER))
+
+    def desire(library: IPodLibrary, start: int, stop: int) -> LibrarySnapshot:
+        return replace(
+            library.snapshot,
+            tracks=tuple(
+                replace(t, artwork_id=-(i + 1)) if start <= i < stop else t
+                for i, t in enumerate(library.snapshot.tracks)
+            ),
+        )
+
+    first = source.prepare(
+        source.analyze(source.begin_draft(desire(source, 0, 5)), target),
+        WriteResources(artwork=tuple(_asset(i) for i in range(5)), file_inventory=()),
+    )
+    assert first.prepared is not None and first.prepared.artwork is not None
+    files = {
+        f.relative_path: read_content(f.data, 0, len(f.data))
+        for f in first.prepared.artwork_files
+    }
+    assert len(files["iPod_Control/Artwork/F1060_1.ithmb"]) == 120
+    reloaded = IPodLibrary(first.prepared.itunes).with_artwork(first.prepared.artwork)
+    captured = tuple(
+        SourceFile(FileDependency(p, len(d), content_sha256(d)), d)
+        for p, d in files.items()
+    )
+    second = reloaded.prepare(
+        reloaded.analyze(
+            reloaded.begin_draft(desire(reloaded, 5, 8)),
+            replace(target, append_shard_bytes=threshold),
+        ),
+        WriteResources(
+            artwork=tuple(_asset(i) for i in range(5, 8)),
+            # A rolled shard is never read, so it need not be supplied at all.
+            files=() if rolled else captured,
+            file_inventory=tuple(f.dependency for f in captured),
+        ),
+    )
+    assert second.prepared is not None and second.prepared.artwork is not None, (
+        second.issues
+    )
+    out = {
+        f.relative_path: read_content(f.data, 0, len(f.data))
+        for f in second.prepared.artwork_files
+    }
+    base = "iPod_Control/Artwork/"
+    if rolled:
+        assert set(out) == {base + "F1055_2.ithmb", base + "F1060_2.ithmb"}
+        assert len(out[base + "F1060_2.ithmb"]) == 72
+    else:
+        assert out[base + "F1060_1.ithmb"][:120] == files[base + "F1060_1.ithmb"]
+        assert len(out[base + "F1060_1.ithmb"]) == 192
+    final = IPodLibrary(second.prepared.itunes).with_artwork(second.prepared.artwork)
+    assert final.snapshot == second.prepared.snapshot
+    assert final.snapshot.tracks[:5] == reloaded.snapshot.tracks[:5]
+
+
+def _prepare_with_inventory(
+    paths: dict[str, int], supplied: dict[str, bytes], threshold: int
+) -> dict[str, bytes]:
+    source = _source()
+    target = replace(
+        TARGET, cover_formats=(PADDED_COVER,), append_shard_bytes=threshold
+    )
+    desired = replace(
+        source.snapshot,
+        tracks=(
+            replace(source.snapshot.tracks[0], artwork_id=-1),
+            *source.snapshot.tracks[1:],
+        ),
+    )
+    inventory = tuple(
+        FileDependency(path, size, content_sha256(supplied.get(path, bytes(size))))
+        for path, size in paths.items()
+    )
+    files = tuple(
+        SourceFile(FileDependency(p, len(d), content_sha256(d)), d)
+        for p, d in supplied.items()
+    )
+    result = source.prepare(
+        source.analyze(source.begin_draft(desired), target),
+        WriteResources(artwork=(_asset(0),), files=files, file_inventory=inventory),
+    )
+    assert result.prepared is not None and result.prepared.artwork is not None, (
+        result.issues
+    )
+    return {
+        f.relative_path: read_content(f.data, 0, len(f.data))
+        for f in result.prepared.artwork_files
+    }
+
+
+def test_many_existing_shards_roll_to_the_next_free_number() -> None:
+    base = "iPod_Control/Artwork/F1060_{}.ithmb"
+    paths = {base.format(n): 24 for n in range(1, 41)}
+    # Case-insensitive collision on the next name must be skipped too.
+    paths[base.format(41).replace("F1060", "f1060")] = 24
+    out = _prepare_with_inventory(paths, {}, threshold=24)
+    assert set(out) == {base.format(42)}
+    assert len(out[base.format(42)]) == 24
+
+
+def test_shard_cap_fills_the_newest_shard_instead_of_adding_files() -> None:
+    base = "iPod_Control/Artwork/F1060_{}.ithmb"
+    paths = {base.format(n): 24 for n in range(1, 65)}
+    newest = bytes(24)
+    out = _prepare_with_inventory(paths, {base.format(64): newest}, threshold=24)
+    assert set(out) == {base.format(64)}
+    assert out[base.format(64)][:24] == newest and len(out[base.format(64)]) == 48

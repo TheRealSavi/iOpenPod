@@ -219,7 +219,11 @@ def test_unprojectable_retained_filename_is_reserved_for_new_shard() -> None:
     result = source.prepare(
         source.analyze(
             source.begin_draft(desired),
-            replace(TARGET, max_artwork_file_bytes=len(file.data)),
+            replace(
+                TARGET,
+                max_artwork_file_bytes=len(file.data),
+                append_shard_bytes=len(file.data),
+            ),
         ),
         resources_for(file),
     )

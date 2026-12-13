@@ -338,7 +338,9 @@ def test_timed_repairs_reserve_old_paths_and_bound_new_shards(overlap: bool) -> 
         selected, replace(row, children=(*row.children, second))
     )
     source = IPodLibrary(before.itunes).with_artwork(write_ArtworkDB(document))
-    target = replace(native_target(), max_artwork_file_bytes=6160)
+    target = replace(
+        native_target(), max_artwork_file_bytes=6160, append_shard_bytes=6160
+    )
     result = source.prepare(
         source.analyze(source.begin_draft(), target), replace(resources, artwork=())
     )

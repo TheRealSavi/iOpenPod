@@ -358,7 +358,7 @@ def test_unsafe_retained_evidence_still_blocks_repair(problem: str) -> None:
 def test_full_shard_needs_only_its_captured_fingerprint_for_repair() -> None:
     healthy, target, resources = retained_source()
     source = with_wrong_sizes(healthy)
-    target = replace(target, max_artwork_file_bytes=32)
+    target = replace(target, max_artwork_file_bytes=32, append_shard_bytes=32)
     resources = replace(resources, files=())
     result = prepare_cover(source, target, resources)
     assert result.prepared is not None, result.issues

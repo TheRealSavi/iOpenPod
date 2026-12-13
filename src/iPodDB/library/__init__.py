@@ -4,6 +4,7 @@ Other sources construct the same immutable records directly. None need Chunk
 definitions, database documents, Qt, Storage, or an iPod diagnostic record.
 """
 
+from iPodDB.library._artwork_writing import appendable_shard_paths
 from iPodDB.library._equalizer import (
     EqualizerPreset,
     decode_track_equalizer,
@@ -250,6 +251,7 @@ __all__ = [
     "WritePhase",
     "WriteResources",
     "WriteTarget",
+    "appendable_shard_paths",
     "content_chunks",
     "content_sha256",
     "create_empty_library",

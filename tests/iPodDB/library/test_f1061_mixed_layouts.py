@@ -180,7 +180,11 @@ def test_mixed_f1061_full_shard_requires_only_captured_inventory() -> None:
     source, target, resources = mixed_source(6272)
     result = prepare_cover(
         source,
-        replace(target, max_artwork_file_bytes=len(resources.files[0].data)),
+        replace(
+            target,
+            max_artwork_file_bytes=len(resources.files[0].data),
+            append_shard_bytes=len(resources.files[0].data),
+        ),
         replace(resources, files=()),
     )
     assert result.prepared is not None, result.issues

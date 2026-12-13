@@ -216,7 +216,8 @@ def test_full_shard_allocation_uses_inventory_without_reading_full_unmodified_fi
     )
     result = source.prepare(
         source.analyze(
-            source.begin_draft(desired), replace(TARGET, max_artwork_file_bytes=32)
+            source.begin_draft(desired),
+            replace(TARGET, max_artwork_file_bytes=32, append_shard_bytes=32),
         ),
         WriteResources(artwork=(RED,), file_inventory=(full,)),
     )
