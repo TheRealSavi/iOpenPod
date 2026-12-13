@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import logging
+from collections import deque
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from io import BytesIO
@@ -164,7 +165,7 @@ _SYNC_BATCH_BYTES = 100 * 1024**3
 _PODCAST_PREPARATION_WORKERS = 4
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Generator
+    from collections.abc import Callable, Generator, Sequence
 
     from iOpenPod.app.host_media_library import HostMediaLibrary, HostMediaSource
     from iOpenPod.app.library_sync_helper import IPodMediaLibrary
@@ -682,6 +683,7 @@ class SyncExecutor:
                         checkpoint,
                         progress=progress,
                         find_tool=self._find_tool,
+                        workers=self._workers,
                     )
                 )
                 if request.options.rockbox_metadata:
@@ -3723,6 +3725,42 @@ def _validate_playlist_sources(
     return frozenset(invalid)
 
 
+# Decoded covers can reach ~170 MiB each, so artwork concurrency is capped
+# independently of the Track worker count (peak ~ 2 * cap decoded images).
+_ARTWORK_WORKER_CAP = 4
+
+
+def _ordered_futures[T, R](
+    items: Sequence[T],
+    work: Callable[[T], R],
+    workers: int,
+    checkpoint: Callable[[], None],
+) -> Generator[Future[R]]:
+    """Run ``work`` on a bounded pool and yield its Futures in input order.
+
+    At most twice the worker count of results exist at once, so decoded covers
+    are never held beyond that window. ``checkpoint`` runs before each yield, and
+    closing the generator cancels everything not yet started.
+    """
+    limit = max(1, min(workers, _ARTWORK_WORKER_CAP, len(items)))
+    pending: deque[Future[R]] = deque()
+    with ThreadPoolExecutor(
+        max_workers=limit, thread_name_prefix="sync-artwork"
+    ) as pool:
+        try:
+            for item in items:
+                checkpoint()
+                pending.append(pool.submit(work, item))
+                if len(pending) >= limit * 2:
+                    yield pending.popleft()
+            while pending:
+                checkpoint()
+                yield pending.popleft()
+        finally:
+            for future in pending:
+                future.cancel()
+
+
 def _capture_artwork(
     request: SyncExecutionRequest,
     tracks: list[_PreparedTrack],
@@ -3731,6 +3769,7 @@ def _capture_artwork(
     *,
     progress: Callable[[WriteProgress], None] = lambda _: None,
     find_tool: MediaToolFinder | None = None,
+    workers: int = 1,
 ) -> tuple[WriteIssue, ...]:
     formats = application_artwork_formats(request.source.profile)
     target_px = max(max(item.width, item.height) for item in formats)
@@ -3769,38 +3808,48 @@ def _capture_artwork(
     artwork_progress = CountedProgress(
         progress, "sync.artwork", "Preparing shared artwork…", unit="covers"
     )
-    for identity, group in artwork_progress.items(
-        tuple(groups.items()), lambda item: item[1][0].item.name
-    ):
-        checkpoint()
-        try:
-            source = sources.get(identity)
-            if source is None:
-                raise ValueError(
-                    "The scanned artwork source is missing. Rescan this album."
-                )
-            pixels = capture_sync_artwork(source, target_px, checkpoint=checkpoint)
-        except PreparationCancelledError:
-            raise
-        except Exception as error:
-            issues.append(
-                WriteIssue(
-                    "sync.artwork_skipped",
-                    source_text(
-                        "Artwork for {name} was skipped. "
-                        "Media can still Sync; any existing iPod artwork was preserved.",
-                        name=group[0].item.name,
-                    ),
-                    severity=IssueSeverity.WARNING,
-                    detail=exception_text(error),
-                )
+
+    def decode_cover(
+        item: tuple[int, list[_PreparedTrack | _PreparedMetadataUpdate]],
+    ) -> ArtworkPixels:
+        source = sources.get(item[0])
+        if source is None:
+            raise ValueError(
+                "The scanned artwork source is missing. Rescan this album."
             )
-        else:
-            for track in group:
-                if isinstance(track, _PreparedTrack):
-                    track.song = replace(track.song, artwork=pixels)
-                else:
-                    track.artwork = pixels
+        return capture_sync_artwork(source, target_px, checkpoint=checkpoint)
+
+    cover_groups = tuple(groups.items())
+    with closing(
+        _ordered_futures(cover_groups, decode_cover, workers, checkpoint)
+    ) as covers:
+        for _, group in artwork_progress.items(
+            cover_groups, lambda item: item[1][0].item.name
+        ):
+            future = next(covers)
+            try:
+                pixels = future.result()
+            except PreparationCancelledError:
+                raise
+            except Exception as error:
+                issues.append(
+                    WriteIssue(
+                        "sync.artwork_skipped",
+                        source_text(
+                            "Artwork for {name} was skipped. "
+                            "Media can still Sync; any existing iPod artwork was preserved.",
+                            name=group[0].item.name,
+                        ),
+                        severity=IssueSeverity.WARNING,
+                        detail=exception_text(error),
+                    )
+                )
+            else:
+                for track in group:
+                    if isinstance(track, _PreparedTrack):
+                        track.song = replace(track.song, artwork=pixels)
+                    else:
+                        track.artwork = pixels
     failed_frames: set[str] = set()
     video_candidates: list[_PreparedTrack | _PreparedMetadataUpdate] = []
     for track in candidates:
@@ -3826,48 +3875,58 @@ def _capture_artwork(
     frames_progress = CountedProgress(
         progress, "sync.artwork.video", "Preparing video artwork…", unit="Tracks"
     )
-    for track in frames_progress.items(video_candidates, lambda track: track.item.name):
+
+    def grab_frame(track: _PreparedTrack | _PreparedMetadataUpdate) -> ArtworkPixels:
         path_key = host_path_identity(track.item.host_path or "")
         host_track = by_path[path_key]
         media_source = media_sources[path_key]
-        checkpoint()
-        try:
-            pixels = capture_video_frame(
-                track.song.source.source
+        return capture_video_frame(
+            track.song.source.source
+            if isinstance(track, _PreparedTrack)
+            else media_source.path,
+            target_px,
+            checkpoint=checkpoint,
+            find_tool=find_tool,
+            duration_seconds=(
+                float(track.output.inspection.duration_seconds)
                 if isinstance(track, _PreparedTrack)
-                else media_source.path,
-                target_px,
-                checkpoint=checkpoint,
-                find_tool=find_tool,
-                duration_seconds=(
-                    float(track.output.inspection.duration_seconds)
-                    if isinstance(track, _PreparedTrack)
-                    and track.output is not None
-                    and track.output.inspection.duration_seconds is not None
-                    else host_track.length_ms / 1000 or None
-                ),
-            )
-        except PreparationCancelledError:
-            raise
-        except Exception as error:
-            failed_frames.add(path_key)
-            issues.append(
-                WriteIssue(
-                    "sync.video_artwork_skipped",
-                    source_text(
-                        "A video frame for {name} could not be prepared. "
-                        "Media can still Sync; any existing iPod artwork was preserved.",
-                        name=track.item.name,
-                    ),
-                    severity=IssueSeverity.WARNING,
-                    detail=exception_text(error),
+                and track.output is not None
+                and track.output.inspection.duration_seconds is not None
+                else host_track.length_ms / 1000 or None
+            ),
+        )
+
+    with closing(
+        _ordered_futures(video_candidates, grab_frame, workers, checkpoint)
+    ) as frames:
+        for track in frames_progress.items(
+            video_candidates, lambda track: track.item.name
+        ):
+            path_key = host_path_identity(track.item.host_path or "")
+            future = next(frames)
+            try:
+                pixels = future.result()
+            except PreparationCancelledError:
+                raise
+            except Exception as error:
+                failed_frames.add(path_key)
+                issues.append(
+                    WriteIssue(
+                        "sync.video_artwork_skipped",
+                        source_text(
+                            "A video frame for {name} could not be prepared. "
+                            "Media can still Sync; any existing iPod artwork was preserved.",
+                            name=track.item.name,
+                        ),
+                        severity=IssueSeverity.WARNING,
+                        detail=exception_text(error),
+                    )
                 )
-            )
-        else:
-            if isinstance(track, _PreparedTrack):
-                track.song = replace(track.song, artwork=pixels)
             else:
-                track.artwork = pixels
+                if isinstance(track, _PreparedTrack):
+                    track.song = replace(track.song, artwork=pixels)
+                else:
+                    track.artwork = pixels
     previous = {track.track_id: track.sync for track in request.ipod.tracks}
     for track in candidates:
         path_key = host_path_identity(track.item.host_path or "")
