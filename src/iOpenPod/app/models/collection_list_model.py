@@ -122,7 +122,11 @@ class CollectionListModel(QAbstractListModel):
         self._tracks = tracks
         self._kind = kind
         self._collections: tuple[CollectionSummary, ...] = ()
-        self._search_texts: tuple[str, ...] = ()
+        # Built on first search read so each structural commit skips the O(rows) text rebuild.
+        self._search_texts: tuple[str, ...] | None = None
+        # Track snapshot the rows were last projected from; a tuple is
+        # immutable, so the same object always yields the same projection.
+        self._projected_from: tuple[Track, ...] | None = None
         self._check_state_cache: dict[int, Qt.CheckState] = {}
         self._rows_by_track_id: dict[int, set[int]] | None = None
         self._sync_selection: SyncSelection | None = None
@@ -204,7 +208,7 @@ class CollectionListModel(QAbstractListModel):
         if role == CollectionRole.ARTWORK_SEED:
             return summary.artwork_seed
         if role == CollectionRole.SEARCH_TEXT:
-            return self._search_texts[index.row()]
+            return self._search_text_at(index.row())
         return None
 
     def setData(
@@ -275,9 +279,17 @@ class CollectionListModel(QAbstractListModel):
         self._check_state_cache.clear()
         self._rows_by_track_id = None
         self._collections = summaries
-        self._search_texts = tuple(item.title.casefold() for item in summaries)
+        self._search_texts = None
+
+    def _search_text_at(self, row: int) -> str:
+        if self._search_texts is None:
+            self._search_texts = tuple(
+                item.title.casefold() for item in self._collections
+            )
+        return self._search_texts[row]
 
     def _source_reset(self) -> None:
+        self._projected_from = self._tracks.tracks
         self.beginResetModel()
         self._commit(self._project())
         self.endResetModel()
@@ -293,6 +305,11 @@ class CollectionListModel(QAbstractListModel):
         self._source_changed()
 
     def _source_changed(self, *_args: object) -> None:
+        snapshot = self._tracks.tracks
+        if snapshot is self._projected_from:
+            # One replace_tracks emits a dataChanged per run; project once.
+            return
+        self._projected_from = snapshot
         reconcile_keyed_rows(
             self,
             self._collections,

@@ -1426,6 +1426,7 @@ class LibraryWorkspace(QObject):
     def _refresh_field_sorted_playlists(self) -> None:
         """Keep saved order coherent when an edited Track changes a sort key."""
 
+        tracks = self.tracks  # one snapshot; only playlists change below
         for playlist_id, playlist in tuple(self._playlists.items()):
             # Firmware grouping and native episode positions belong to iPodDB.
             # Even an unrelated Track edit must leave this retained Playlist alone.
@@ -1440,7 +1441,7 @@ class LibraryWorkspace(QObject):
                 playlist,
                 entries=order_playlist_entries(
                     playlist.entries,
-                    self.tracks,
+                    tracks,
                     playlist.sort_order,
                 ),
             )

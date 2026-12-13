@@ -102,3 +102,29 @@ def _assert_search_preserves_order(
             for row in range(proxy.rowCount())
         ) == tuple(row for row, text in original if query in text), query
         assert (proxy.sortColumn(), proxy.sortOrder()) == (column, direction)
+
+
+def test_search_hiding_rows_notifies_row_listeners_and_the_current_item(
+    tracks: TrackTableModel,
+) -> None:
+    """Count labels and selection follow row signals, not only layout changes."""
+    from PySide6.QtCore import QItemSelectionModel
+
+    proxy = CollectionFilterProxyModel(
+        CollectionListModel(tracks, CollectionKind.ARTIST)
+    )
+    selection = QItemSelectionModel(proxy)
+    selection.setCurrentIndex(
+        proxy.index(0, 0), QItemSelectionModel.SelectionFlag.ClearAndSelect
+    )
+    shown: list[int] = []
+    current: list[bool] = []
+    proxy.rowsRemoved.connect(lambda *_: shown.append(proxy.rowCount()))
+    selection.currentChanged.connect(lambda cur, _prev: current.append(cur.isValid()))
+
+    proxy.set_query("no such artist")
+
+    assert proxy.rowCount() == 0
+    assert shown and shown[-1] == 0
+    assert current and current[-1] is False
+    assert not selection.currentIndex().isValid()
