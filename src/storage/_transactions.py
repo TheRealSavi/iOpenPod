@@ -39,7 +39,7 @@ from storage.errors import (
     StorageOperationError,
     VolumeIdentityChangedError,
 )
-from storage.models import FileFingerprint, FlushResult
+from storage.models import FileFingerprint, FileIdentity, FlushResult
 from storage.paths import DevicePath, HostPath
 from storage.transactions import (
     FileContent,
@@ -91,17 +91,37 @@ def _content(fingerprint: FileFingerprint | None) -> FileContent | None:
     return None if fingerprint is None else FileContent.from_fingerprint(fingerprint)
 
 
+def _identity(fingerprint: FileFingerprint) -> FileIdentity:
+    return FileIdentity(
+        fingerprint.size, fingerprint.modified_ns, fingerprint.device, fingerprint.inode
+    )
+
+
+def _same_identity(
+    session: FilesystemSession, path: DevicePath, expected: FileFingerprint | None
+) -> bool:
+    if not session.exists(path):
+        return expected is None
+    return expected is not None and session.file_identity(path) == _identity(expected)
+
+
 def _check_preconditions(
     session: FilesystemSession,
     files: tuple[FilePrecondition, ...],
     *,
     activity: Callable[[TransactionActivity], None] | None = None,
+    identity: bool = False,
 ) -> None:
+    """Check every file; ``identity`` skips content reads (ADR-0303)."""
     for index, file in enumerate(files):
         _activity(
             activity, TransactionActivityPhase.RECHECKING, index, len(files), file.path
         )
-        if _fingerprint(session, file.path) != file.fingerprint:
+        if (
+            not _same_identity(session, file.path, file.fingerprint)
+            if identity or file.identity_only
+            else _fingerprint(session, file.path) != file.fingerprint
+        ):
             raise FilePreconditionError(
                 f"Transaction source or destination changed: {file.path}"
             )
@@ -344,9 +364,10 @@ def validate(
     plan: StorageTransaction,
     *,
     checkpoint: Callable[[], None] | None = None,
+    verify_content: bool = True,
 ) -> TransactionValidation:
     result = _validate_resources(session, plan, checkpoint=checkpoint)
-    _check_preconditions(session, _preconditions(plan))
+    _check_preconditions(session, _preconditions(plan), identity=not verify_content)
     return result
 
 
@@ -1054,7 +1075,8 @@ def _recovery_observation(
         path,
         fingerprint,
         journal.state,
-        files,
+        # Recovery never inherits a caller's identity-only check (ADR-0303).
+        tuple(replace(f, identity_only=False) for f in files),
         journal.recovery_material_identity,
         tuple(entry.path for entry in journal.entries if entry.before is not None),
     )

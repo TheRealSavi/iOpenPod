@@ -732,7 +732,11 @@ selected changes and explicit associations. See ADR-0129.
 Host publication uses the original-copy fingerprint as its initial source check,
 then verifies Host recovery material, incoming content, and the complete device
 preconditions after the final preparation callback. Immediate deletion checks and
-final transaction verification remain. Requested timestamps are applied to the
+final transaction verification remain. ADR-0303 makes the post-callback check of
+copied originals, each deletion check, and review validation compare file identity.
+It verifies incoming content there only when originals are reclaimed. Unchanged
+dependencies that their caller hashed in the same session, such as untouched
+artwork shards, are also checked by identity. Recovery still reads them in full. Requested timestamps are applied to the
 private stage and verified by the existing output read. Podcast state is composed
 before the single review validation, and retained Podcast covers reuse the source
 fingerprint computed by capture. See ADR-0181 for measured read budgets. ADR-0182

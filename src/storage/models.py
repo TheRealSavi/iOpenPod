@@ -296,7 +296,12 @@ class FileFingerprint:
 
 @dataclass(frozen=True, slots=True)
 class FileIdentity:
-    """Lightweight identity used to validate a cached read-only file range."""
+    """Size, modification time, device and inode from one ``fstat``.
+
+    Validates cached read-only ranges, and immediately before deletion or as a
+    transaction precondition it stands in for content verified earlier in the
+    same Filesystem Session (ADR-0303).
+    """
 
     size: int
     modified_ns: int

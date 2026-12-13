@@ -4,6 +4,8 @@
 - Date: 2026-10-24
 - Amends: ADR-0129 and ADR-0167
 - Extends: ADR-0180
+- Amended by: [ADR-0303](0303-drop-redundant-full-content-device-reads.md) for
+  identity-checked deletion, prepublication, and review checks, with new read budgets
 
 ## Context
 
@@ -51,6 +53,8 @@ Library dependency, rechecked during review and publication. Changes during capt
 or later before publication are still rejected at those boundaries.
 
 ## Measured read budgets
+
+ADR-0303 replaces the original, dependency, and incoming-source rows below.
 
 These are full content passes, independent of OS caching and USB throughput. The
 Storage rows cover execution after review; they exclude earlier Library capture

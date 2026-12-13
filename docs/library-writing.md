@@ -586,8 +586,9 @@ ownership when projecting the Library.
 `WriteResources.file_inventory` is a complete captured inventory for artwork file
 allocation. `SourceFile` supplies exact bytes and their fingerprint for an existing
 file being extended or used to generate missing timed representations. A full
-shard can otherwise be retained without reading its bytes; a
-partially full shard requires its verified prefix. Allocation uses only the
+shard can otherwise be retained without capturing its bytes. Capture hashes it once
+for the inventory and journal; later checks in the same save compare only its file
+identity (ADR-0303). A partially full shard requires its verified prefix. Allocation uses only the
 `F<format>_<shard>.ithmb` policy, checks case-insensitive collisions, and never
 compacts, reuses holes, or deletes files. Changed file outputs include the complete
 prefix plus zero-filled frame alignment and appended images. Reserved artwork paths
@@ -925,10 +926,13 @@ fabricated review.
 
 Saving revalidates all retained database fingerprints, signing identity, captured file
 preconditions, and any required positional sidecar inventory before publication.
-The complete Library and optional Podcast transaction is validated once at review.
-Host publication reuses original-copy fingerprints, performs its final staged-input
-checks after the preparation callback, and retains immediate deletion and final
-commit checks. Timestamp overrides are applied to private stages before output
+The complete Library and optional Podcast transaction is validated once at review,
+by file identity, because execution verifies content again. Host publication reuses
+original-copy fingerprints, rechecks those originals by identity after the
+preparation callback, and verifies staged inputs there when originals are reclaimed.
+Each deletion checks its target's identity immediately before unlinking. Final
+commit checks remain. See
+[ADR-0303](adr/0303-drop-redundant-full-content-device-reads.md). Timestamp overrides are applied to private stages before output
 verification. See [ADR-0181](adr/0181-bound-sync-reads-to-workflow-boundaries.md).
 Host transaction copies hash the outgoing stream and defer individual destination
 readbacks to the final batch verification. Each published output is read once

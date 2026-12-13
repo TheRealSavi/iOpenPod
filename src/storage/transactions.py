@@ -39,6 +39,11 @@ class FileContent:
 class FilePrecondition:
     path: DevicePath
     fingerprint: FileFingerprint | None = None
+    # The caller hashed this unchanged file earlier in the same Filesystem
+    # Session. Execution then compares only its identity (size, nanosecond
+    # modification time, device, inode). Journals still record the content, and
+    # recovery inspection still reads it in full. See ADR-0303.
+    identity_only: bool = field(default=False, kw_only=True)
 
 
 @dataclass(frozen=True, slots=True)
