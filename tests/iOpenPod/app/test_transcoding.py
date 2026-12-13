@@ -206,6 +206,33 @@ def test_preparation_reports_ffmpeg_time_for_conversion_and_verification(
     )
 
 
+def test_conversion_and_verification_request_low_priority(
+    tmp_path: Path,
+    profile: DeviceProfile,
+    transcoder: MediaTranscoder,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from iOpenPod.app.media import transcoding
+    from storage import media_processing
+
+    requested: list[bool] = []
+    real = media_processing.run_media_tool
+
+    def record(*args: Any, **kwargs: Any) -> Any:
+        requested.append(kwargs.get("low_priority", False))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(transcoding, "run_media_tool", record)
+    with transcoder.prepare(
+        source(tmp_path, "surround.flac"),
+        profile,
+        TranscodeSettings(normalize_44100=True),
+        checkpoint=lambda: None,
+    ):
+        pass
+    assert len(requested) >= 2 and all(requested)
+
+
 def test_spoken_word_overrides_lossless_and_encodes_mono_at_selected_bitrate(
     tmp_path: Path, profile: DeviceProfile, transcoder: MediaTranscoder
 ) -> None:

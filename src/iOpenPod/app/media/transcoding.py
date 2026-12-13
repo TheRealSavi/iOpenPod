@@ -1210,6 +1210,7 @@ class MediaTranscoder:
                         timeout_seconds=max(
                             120, float(observed.duration_seconds or 0) * 4
                         ),
+                        low_priority=True,
                         progress=lambda sample: report(
                             MediaPreparationPhase.CONVERTING,
                             conversion_message,
@@ -1449,6 +1450,7 @@ class MediaTranscoder:
                     checkpoint=checkpoint,
                     timeout_seconds=max(120, float(result.duration_seconds or 0) * 2),
                     progress=on_progress,
+                    low_priority=True,
                 )
                 return output, decoded[0]
 

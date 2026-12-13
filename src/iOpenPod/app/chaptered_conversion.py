@@ -217,6 +217,7 @@ def prepare_chaptered_album(
             tuple(arguments),
             checkpoint=checkpoint,
             timeout_seconds=max(120, total / 1000 * 4),
+            low_priority=True,
             progress=lambda _sample: checkpoint(),
         )
         checkpoint()
