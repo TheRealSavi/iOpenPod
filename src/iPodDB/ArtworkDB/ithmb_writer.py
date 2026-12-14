@@ -1,8 +1,8 @@
 """Bounded encoders for the declared iTHMB raster layouts, with no file I/O."""
 
 from io import BytesIO
-from typing import Literal
 
+import numpy as np
 from PIL import Image
 
 from iPodDB.ArtworkDB.ithmb import (
@@ -78,10 +78,13 @@ def encode_ithmb(pixels: DecodedImage, layout: IthmbLayout) -> bytes:
             and height % 2
         ):
             raise ValueError("Subsampled YUV requires even raster dimensions")
-        ycbcr = canvas.convert("YCbCr").tobytes()
-        y = bytes(round(16 + v * 219 / 255) for v in ycbcr[0::3])
-        cb = bytes(round(128 + (v - 128) * 224 / 255) for v in ycbcr[1::3])
-        cr = bytes(round(128 + (v - 128) * 224 / 255) for v in ycbcr[2::3])
+        ycbcr = np.frombuffer(canvas.convert("YCbCr").tobytes(), np.uint8).reshape(
+            height, width, 3
+        )
+        y = np.rint(16 + ycbcr[:, :, 0].astype(np.int32) * 219 / 255).astype(np.uint8)
+        cb = np.rint(128 + (ycbcr[:, :, 1].astype(np.int32) - 128) * 224 / 255)
+        cr = np.rint(128 + (ycbcr[:, :, 2].astype(np.int32) - 128) * 224 / 255)
+        cb, cr = cb.astype(np.int32), cr.astype(np.int32)
         if kind is IthmbPixelFormat.I420_LE:
             # The Host's existing planar contract amortizes chroma over the
             # image height and reserves a two-byte-per-pixel record. The native
@@ -90,45 +93,33 @@ def encode_ithmb(pixels: DecodedImage, layout: IthmbLayout) -> bytes:
             if layout.row_bytes not in (0, width, width * 3 // 2):
                 raise ValueError("I420 requires tightly packed planar rows")
             planes = [
-                bytes(
-                    round(
-                        sum(
-                            plane[(r + dy) * width + c + dx]
-                            for dy in (0, 1)
-                            for dx in (0, 1)
-                        )
-                        / 4
+                np.rint(
+                    (
+                        plane[0::2, 0::2]
+                        + plane[0::2, 1::2]
+                        + plane[1::2, 0::2]
+                        + plane[1::2, 1::2]
                     )
-                    for r in range(0, height, 2)
-                    for c in range(0, width, 2)
-                )
+                    / 4
+                ).astype(np.uint8)
                 for plane in (cb, cr)
             ]
-            payload = y + planes[0] + planes[1]
+            payload = y.tobytes() + planes[0].tobytes() + planes[1].tobytes()
             return payload + bytes(width * height * 2 - len(payload))
         stride = layout.row_bytes or width * 2
         if stride < width * 2:
             raise ValueError("UYVY row stride is too short")
-        output = bytearray(stride * height)
-        separated_fields = kind is IthmbPixelFormat.UYVY_FIELDS
-        even_field_rows = (height + 1) // 2
-        for r in range(height):
-            stored_row = r
-            if separated_fields:
-                stored_row = r // 2
-                if r % 2:
-                    stored_row += even_field_rows
-            for c in range(0, width, 2):
-                i, offset = r * width + c, stored_row * stride + c * 2
-                output[offset : offset + 4] = bytes(
-                    (
-                        round((cb[i] + cb[i + 1]) / 2),
-                        y[i],
-                        round((cr[i] + cr[i + 1]) / 2),
-                        y[i + 1],
-                    )
-                )
-        return bytes(output)
+        packed = np.empty((height, width // 2, 4), np.uint8)
+        packed[:, :, 0] = np.rint((cb[:, 0::2] + cb[:, 1::2]) / 2)
+        packed[:, :, 1] = y[:, 0::2]
+        packed[:, :, 2] = np.rint((cr[:, 0::2] + cr[:, 1::2]) / 2)
+        packed[:, :, 3] = y[:, 1::2]
+        rows = np.arange(height)
+        if kind is IthmbPixelFormat.UYVY_FIELDS:
+            rows = rows // 2 + (rows % 2) * ((height + 1) // 2)
+        uyvy = np.zeros((height, stride), np.uint8)
+        uyvy[rows, : width * 2] = packed.reshape(height, width * 2)
+        return uyvy.tobytes()
     if kind not in (
         IthmbPixelFormat.RGB565_LE,
         IthmbPixelFormat.RGB565_BE,
@@ -141,36 +132,24 @@ def encode_ithmb(pixels: DecodedImage, layout: IthmbLayout) -> bytes:
     stride = layout.row_bytes or width * 2
     if stride < width * 2 or stride % 2:
         raise ValueError("Packed RGB row stride must contain complete 16-bit pixels")
-    rgb = canvas.tobytes()
-    output = bytearray(stride * height)
-    bits565 = kind in (
+    rgb = np.frombuffer(canvas.tobytes(), np.uint8).reshape(height, width, 3)
+    red, green, blue = (rgb[:, :, i].astype(np.uint16) for i in range(3))
+    if kind in (
         IthmbPixelFormat.RGB565_LE,
         IthmbPixelFormat.RGB565_BE,
         IthmbPixelFormat.RGB565_BE_90,
+    ):
+        value = ((red >> 3) << 11) | ((green >> 2) << 5) | (blue >> 3)
+    else:
+        value = ((red >> 3) << 10) | ((green >> 3) << 5) | (blue >> 3)
+    big = kind in (
+        IthmbPixelFormat.RGB565_BE,
+        IthmbPixelFormat.RGB565_BE_90,
+        IthmbPixelFormat.RGB555_BE,
     )
-    endian: Literal["big", "little"] = (
-        "big"
-        if kind
-        in (
-            IthmbPixelFormat.RGB565_BE,
-            IthmbPixelFormat.RGB565_BE_90,
-            IthmbPixelFormat.RGB555_BE,
-        )
-        else "little"
-    )
-    for row in range(height):
-        for column in range(width):
-            i = (row * width + column) * 3
-            red, green, blue = rgb[i : i + 3]
-            value = (
-                ((red >> 3) << 11) | ((green >> 2) << 5) | (blue >> 3)
-                if bits565
-                else ((red >> 3) << 10) | ((green >> 3) << 5) | (blue >> 3)
-            )
-            offset = row * stride + column * 2
-            output[offset : offset + 2] = value.to_bytes(2, endian)
+    packed_rgb = np.zeros((height, stride), np.uint8)
+    packed_rgb[:, : width * 2] = value.astype(">u2" if big else "<u2").view(np.uint8)
+    output = packed_rgb.tobytes()
     if kind is IthmbPixelFormat.REC_RGB555_LE:
-        return reorder_recursive_rgb555(
-            bytes(output), width, height, stride, encode=True
-        )
-    return bytes(output)
+        return reorder_recursive_rgb555(output, width, height, stride, encode=True)
+    return output
