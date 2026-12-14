@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from dataclasses import replace
 from threading import Lock
 from typing import TYPE_CHECKING, Protocol
@@ -38,6 +39,11 @@ if TYPE_CHECKING:
     from .credentials import CredentialStore
     from .models import Account, RejectedListen
     from .queue import ScrobbleQueue
+
+
+_monotonic = time.monotonic
+METADATA_CHECK_INTERVAL = 0.25
+"""Seconds between full checkpoints while parsing one Track's embedded tags."""
 
 
 class ScrobbleSource(Protocol):
@@ -323,12 +329,28 @@ class ScrobbleService:
                 raise FeedbackCancelledError
             checkpoint()
 
+        last_checked = 0.0
+
+        def parser_check() -> None:
+            # The tag parser checks on every seek, tell, and chunk (~60 per file).
+            # Full checkpoints revalidate Storage, which dominated rating capture.
+            # Device reads still verify the connection themselves; full checks
+            # remain before parsing, after it, and on every failure path.
+            nonlocal last_checked
+            if cancelled.is_set():
+                raise FeedbackCancelledError
+            if _monotonic() - last_checked < METADATA_CHECK_INTERVAL:
+                return
+            checkpoint()
+            last_checked = _monotonic()
+
         check()
+        last_checked = _monotonic()
         if self._media is None:
             return ""
         try:
             source = self._media.open_playback_source(track)
-            parsed = read_embedded_media(source, checkpoint=check)
+            parsed = read_embedded_media(source, checkpoint=parser_check)
         except (PlaybackSourceError, ValueError, OSError):
             # Optional tag failures allow lookup; an invalid session still stops work.
             check()
