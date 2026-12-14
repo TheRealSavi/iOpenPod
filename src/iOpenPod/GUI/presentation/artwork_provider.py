@@ -110,6 +110,7 @@ class ArtworkPixmapProvider(QObject):
         self._closed = False
         controller.artworkReady.connect(self._artwork_ready)
         controller.artworkUnavailable.connect(self._artwork_unavailable)
+        controller.artworkRetryReady.connect(self._artwork_unavailable)
         controller.generationChanged.connect(self._generation_changed)
 
     def pixmap(

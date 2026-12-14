@@ -148,6 +148,9 @@ class ActiveIPod:
     serial_number: str = ""
     game_storage_bytes: int | None = None
     album_artwork_storage_bytes: int | None = None
+    # Counts Library saves that replaced or removed iTHMB files of this Active
+    # iPod. With an equal ArtworkDB fingerprint, decoded covers stay valid.
+    artwork_files_revision: int = 0
     firmware_target: FirmwareTarget | None = None
     firmware_registry: RegistryObservation = field(default_factory=RegistryObservation)
     updater_family_id: int | None = None

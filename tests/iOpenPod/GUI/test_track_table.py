@@ -304,6 +304,38 @@ def test_visible_artwork_is_preloaded_at_drag_preview_resolution() -> None:
         table.close()
 
 
+def test_artwork_results_repaint_the_whole_viewport(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    table = _track_table(
+        tracks=(
+            Track(1, "One", "Artist", "Album", 180_000, artwork_id=64),
+            Track(2, "Two", "Artist", "Album", 180_000, artwork_id=65),
+        )
+    )
+    try:
+        table.set_column_visible(TrackColumn.ARTWORK, True)
+        table.resize(900, 320)
+        table.show()
+        QTest.qWait(50)
+        updates: list[tuple[object, ...]] = []
+        monkeypatch.setattr(
+            table.viewport(), "update", lambda *area: updates.append(area)
+        )
+
+        # A cell whose own request was dropped or deferred must ask again after
+        # any later result, including the end of a cancelled or failed save.
+        table._artwork_provider.artworkChanged.emit(99)  # pyright: ignore[reportPrivateUsage]
+
+        assert updates == [()]
+        table.set_column_visible(TrackColumn.ARTWORK, False)
+        updates.clear()
+        table._artwork_provider.artworkChanged.emit(64)  # pyright: ignore[reportPrivateUsage]
+        assert updates == []
+    finally:
+        table.close()
+
+
 def test_single_track_drag_uses_a_queue_inspired_metadata_preview(
     monkeypatch: MonkeyPatch,
 ) -> None:

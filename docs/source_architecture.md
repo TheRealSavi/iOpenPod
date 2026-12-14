@@ -2096,6 +2096,12 @@ Device Coordinator state lock, so browsing, artwork, Host export, Library
 preparation, and playback range reads can continue. Restore and Restore Recovery
 remain exclusive. See ADR-0041.
 
+A Library save keeps the state lock, but it publishes an Artwork Read Snapshot
+while it holds the lock. Cover reads use that snapshot instead of waiting. They
+never open an iTHMB file that the save may replace. Any other iTHMB file must
+still have the identity recorded with the snapshot, or the read is a retry-later
+miss. See ADR-0314.
+
 Suggested structure:
 
 ```text

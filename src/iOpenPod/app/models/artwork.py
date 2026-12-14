@@ -58,6 +58,15 @@ class ArtworkImage:
         return len(self.rgb888)
 
 
+class ArtworkDeferredError(Exception):
+    """A cover cannot be read safely now; request it again later (ADR-0314).
+
+    This is a retry-later miss, never a permanent one: a Library save is
+    replacing the iTHMB file, or the file no longer has the identity recorded
+    with the artwork snapshot that is being read.
+    """
+
+
 def _validate_display_time(value: object) -> None:
     if (
         isinstance(value, bool)
@@ -67,4 +76,4 @@ def _validate_display_time(value: object) -> None:
         raise ValueError("Artwork display time must fit an unsigned 32-bit value")
 
 
-__all__ = ["ArtworkImage", "ArtworkRequest"]
+__all__ = ["ArtworkDeferredError", "ArtworkImage", "ArtworkRequest"]

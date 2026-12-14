@@ -78,7 +78,11 @@ from iOpenPod.app.library_sync_helper import (
 from iOpenPod.app.library_write import WriteItemProgress, WriteProgress
 from iOpenPod.app.media.photo_image import photo_viewing_image
 from iOpenPod.app.media.progress import MediaPreparationPhase, MediaPreparationProgress
-from iOpenPod.app.models.artwork import ArtworkImage, ArtworkRequest
+from iOpenPod.app.models.artwork import (
+    ArtworkDeferredError,
+    ArtworkImage,
+    ArtworkRequest,
+)
 from iOpenPod.app.models.device import (
     ActiveIPod,
     DeviceCandidate,
@@ -162,6 +166,7 @@ from iPodDB.library.genius import (
 )
 from storage import (
     AccessMode,
+    ConcurrentModificationError,
     ConnectionGeneration,
     CopyResult,
     DeviceEntryKind,
@@ -194,7 +199,7 @@ from storage import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Generator
+    from collections.abc import Callable, Generator, Mapping
     from pathlib import Path
 
     from iOpenPod.app.backups.models import BackupDeviceContext
@@ -217,6 +222,8 @@ if TYPE_CHECKING:
     from iOpenPod.app.playlist_sync import PlaylistAssociation
     from iPodDB.library import (
         ArtworkGroupReference,
+        ArtworkRead,
+        CoverFormat,
         GeniusMixArtwork,
         Hash72Material,
         LibraryWritePlan,
@@ -246,6 +253,9 @@ _DEVICE_METADATA_LIMIT = 1024 * 1024
 # Reading an existing database does not authorize writing beyond hardware limits.
 _DATABASE_READ_LIMIT = 1024 * 1024 * 1024
 _ARTWORK_PAYLOAD_LIMIT = 32 * 1024 * 1024
+# How often a cover read rechecks for a save's Artwork Read Snapshot while
+# another thread holds the state lock (ADR-0314).
+_ARTWORK_LOCK_POLL_SECONDS = 0.05
 _PHOTO_PAYLOAD_LIMIT = 32 * 1024 * 1024
 _PHOTO_ORIGINAL_PAYLOAD_LIMIT = 64 * 1024 * 1024
 _TRANSACTION_CLEANUP_ISSUE_CODES = {
@@ -399,6 +409,42 @@ class _IthmbByteCacheKey:
     length: int
 
 
+@dataclass(frozen=True, slots=True)
+class _ArtworkReadSnapshot:
+    """Immutable cover-read state, usable without the state lock (ADR-0314).
+
+    A Library save publishes one while it holds the state lock. ``replaced``
+    names the iTHMB files its transaction may replace or remove; ``identities``
+    records every other iTHMB file as it was when the save began. Both use
+    case-folded path keys because the iPod filesystem ignores case. Outside a
+    save, a snapshot is captured under the lock and has no identities.
+    """
+
+    active: _ActiveConnection
+    library_source: IPodLibrary
+    formats: tuple[CoverFormat, ...]
+    generation: ConnectionGeneration
+    artwork_fingerprint: FileFingerprint | None
+    replaced: frozenset[str] = frozenset()
+    identities: Mapping[str, FileIdentity] | None = None
+
+
+def _path_key(path: DevicePath) -> str:
+    """Match device paths as the case-insensitive iPod filesystem does."""
+    return str(path).casefold()
+
+
+def _artwork_paths(transaction: StorageTransaction) -> frozenset[str]:
+    return frozenset(
+        _path_key(path)
+        for path in (
+            *(write.path for write in transaction.writes),
+            *(removal.path for removal in transaction.removals),
+        )
+        if path.is_relative_to(_ARTWORK_DIRECTORY)
+    )
+
+
 def _ignore_game_progress(
     _progress: game_installation.GameInstallationProgress
     | game_uninstallation.GameRemovalProgress,
@@ -448,7 +494,13 @@ class DeviceCoordinator:
             volume_presentation_enabled
         )
         self._ithmb_cache_byte_limit = ithmb_cache_byte_limit
+        # Guards only the iTHMB byte cache, so cover reads never need the
+        # state lock that a Library save holds (ADR-0314).
+        self._ithmb_lock = threading.Lock()
         self._ithmb_cache_bytes = 0
+        self._save_artwork_snapshot: _ArtworkReadSnapshot | None = None
+        # Set while selection saves a connection that is not yet published.
+        self._selection_save = False
         self._ithmb_bytes: OrderedDict[_IthmbByteCacheKey, bytes] = OrderedDict()
         self._podcast_store = PodcastDeviceStore()
         self._ipod_media_scanner = ipod_media_scanner or IPodMediaScanner()
@@ -2839,6 +2891,58 @@ class DeviceCoordinator:
         retain_recovery: bool = False,
         validate_sources: Callable[[FilesystemSession], None] | None = None,
     ) -> LibrarySaveResult:
+        """Publish the issued review; covers stay readable meanwhile (ADR-0314)."""
+
+        with self._lock:
+            self._save_artwork_snapshot = (
+                None if self._selection_save else self._artwork_snapshot_for_save()
+            )
+            try:
+                return self._save_library_locked(
+                    review,
+                    expected,
+                    progress,
+                    cancelled,
+                    retain_recovery=retain_recovery,
+                    validate_sources=validate_sources,
+                )
+            finally:
+                self._save_artwork_snapshot = None
+
+    def _artwork_snapshot_for_save(self) -> _ArtworkReadSnapshot | None:
+        """Record iTHMB identities before the issued transaction can change them."""
+
+        active, issued = self._active, self._prepared_for_save
+        if active is None or issued is None or issued.transaction is None:
+            return None
+        replaced = _artwork_paths(issued.transaction)
+        identities: dict[str, FileIdentity] = {}
+        try:
+            for name in active.library_source.artwork_file_paths():
+                path = DevicePath(name)
+                key = _path_key(path)
+                if key in replaced or not path.is_relative_to(_ARTWORK_DIRECTORY):
+                    continue
+                with contextlib.suppress(DevicePathNotFoundError):
+                    identities[key] = active.session.file_identity(path)
+        except (StorageError, ValueError):
+            return None
+        return replace(
+            self._artwork_snapshot(active),
+            replaced=replaced,
+            identities=identities,
+        )
+
+    def _save_library_locked(
+        self,
+        review: LibraryReview,
+        expected: ActiveIPod,
+        progress: Callable[[WriteProgress], None],
+        cancelled: threading.Event,
+        *,
+        retain_recovery: bool,
+        validate_sources: Callable[[FilesystemSession], None] | None,
+    ) -> LibrarySaveResult:
         """Publish the issued review and clean its verified transaction by default.
 
         Sync explicitly retains recovery until its post-commit provenance step,
@@ -3095,6 +3199,13 @@ class DeviceCoordinator:
                             else None
                         ),
                     )
+                    published = self._save_artwork_snapshot
+                    if (
+                        published is not None
+                        and not _artwork_paths(transaction) <= published.replaced
+                    ):
+                        # Never read an iTHMB file the transaction may replace.
+                        self._save_artwork_snapshot = None
                     committed = session.execute_transaction(
                         transaction,
                         checkpoint=cancel_checkpoint,
@@ -3117,6 +3228,8 @@ class DeviceCoordinator:
                         library=updated_source.snapshot,
                         database_fingerprint=database_fingerprint,
                         artwork_database_fingerprint=fingerprints[_ARTWORKDB_PATH],
+                        artwork_files_revision=expected.artwork_files_revision
+                        + bool(_artwork_paths(transaction)),
                         photos_database_fingerprint=fingerprints[_PHOTOSDB_PATH],
                         artwork_repairs_pending=bool(updated_source.artwork_repairs)
                         or updated_source.artwork_geometry_repairs_pending(
@@ -3147,8 +3260,7 @@ class DeviceCoordinator:
                     )
                     active.active_ipod = updated
                     self._discard_prepared_write()
-                    self._ithmb_bytes.clear()
-                    self._ithmb_cache_bytes = 0
+                    self._clear_ithmb_bytes()
                     issues: tuple[WriteIssue, ...] = (
                         ()
                         if committed.flush.complete
@@ -3388,7 +3500,7 @@ class DeviceCoordinator:
 
     @property
     def cached_ithmb_byte_count(self) -> int:
-        with self._lock:
+        with self._ithmb_lock:
             return self._ithmb_cache_bytes
 
     def discover_devices(self, *, refresh_known: bool = True) -> DeviceDiscovery:
@@ -3877,7 +3989,13 @@ class DeviceCoordinator:
         )
         if review.result.prepared is None:
             raise load_error(review.result.issues)
-        saved = self.save_library(review, expected, lambda _: None, cancelled)
+        # The selected connection is not published yet: publish no Artwork Read
+        # Snapshot for it (ADR-0314). The state lock is already held.
+        self._selection_save = True
+        try:
+            saved = self.save_library(review, expected, lambda _: None, cancelled)
+        finally:
+            self._selection_save = False
         if saved.active is None:
             if saved.recovery_path:
                 # Keep recovery actionable even if the device disconnected and
@@ -4047,32 +4165,53 @@ class DeviceCoordinator:
     def artwork_display_times(self, artwork_id: int) -> tuple[int, ...]:
         """Expose retained time-group metadata without opening any device file."""
 
-        with self._lock:
+        snapshot = self._current_artwork_snapshot()
+        if snapshot is None:
+            return ()
+        return snapshot.library_source.artwork_display_times(artwork_id)
+
+    def _artwork_snapshot(self, active: _ActiveConnection) -> _ArtworkReadSnapshot:
+        return _ArtworkReadSnapshot(
+            active,
+            active.library_source,
+            application_artwork_read_formats(active.active_ipod.profile),
+            active.record.mounted_volume.connection_generation,
+            active.active_ipod.artwork_database_fingerprint,
+        )
+
+    def _current_artwork_snapshot(self) -> _ArtworkReadSnapshot | None:
+        """Hold the state lock briefly, or use a running save's snapshot."""
+
+        while not self._lock.acquire(timeout=_ARTWORK_LOCK_POLL_SECONDS):
+            published = self._save_artwork_snapshot
+            if published is not None:
+                return published
+        try:
             active = self._active
-            if active is None:
-                return ()
-            return active.library_source.artwork_display_times(artwork_id)
+            return None if active is None else self._artwork_snapshot(active)
+        finally:
+            self._lock.release()
 
     def load_artwork(self, request: ArtworkRequest) -> ArtworkImage | None:
         """Read and decode the best available cover for one current image ID."""
 
-        with self._lock:
-            active = self._active
-            if active is None:
-                return None
-            try:
-                read = active.library_source.artwork_read(
-                    request.artwork_id,
-                    application_artwork_read_formats(active.active_ipod.profile),
-                    request.target_px,
-                    display_time_ms=request.display_time_ms,
-                )
-            except ValueError as error:
-                raise DeviceArtworkLoadError(str(error)) from error
-            if read is None:
-                return None
-            generation = active.record.mounted_volume.connection_generation
-            artwork_fingerprint = active.active_ipod.artwork_database_fingerprint
+        snapshot = self._current_artwork_snapshot()
+        if snapshot is None:
+            return None
+        active = snapshot.active
+        try:
+            read = snapshot.library_source.artwork_read(
+                request.artwork_id,
+                snapshot.formats,
+                request.target_px,
+                display_time_ms=request.display_time_ms,
+            )
+        except ValueError as error:
+            raise DeviceArtworkLoadError(str(error)) from error
+        if read is None:
+            return None
+        generation = snapshot.generation
+        artwork_fingerprint = snapshot.artwork_fingerprint
 
         try:
             if not 0 < read.length <= _ARTWORK_PAYLOAD_LIMIT:
@@ -4080,21 +4219,15 @@ class DeviceCoordinator:
             path = DevicePath(read.relative_path)
             if not path.is_relative_to(_ARTWORK_DIRECTORY):
                 raise DeviceArtworkLoadError("Artwork is outside iPod_Control/Artwork")
-            payload = self._read_ithmb_payload(
-                active,
-                path,
-                offset=read.offset,
-                length=read.length,
-            )
+            payload = self._read_snapshot_ithmb_payload(snapshot, path, read)
             decoded = read.decode(payload)
         except (StorageError, ValueError) as error:
             raise DeviceArtworkLoadError(
                 f"Artwork {request.artwork_id} could not be loaded: {error}"
             ) from error
 
-        with self._lock:
-            if self._active is not active:
-                return None
+        if self._active is not active:
+            return None
         fingerprint_key = (
             artwork_fingerprint.sha256 if artwork_fingerprint is not None else "none"
         )
@@ -5214,8 +5347,7 @@ class DeviceCoordinator:
         self._active = None
         self._sync_cleanup_path = ""
         self._discard_prepared_write()
-        self._ithmb_bytes.clear()
-        self._ithmb_cache_bytes = 0
+        self._clear_ithmb_bytes()
         if active is not None:
             active.session.close()
         self._discovery = replace(self._discovery, active_candidate_id=None)
@@ -5240,8 +5372,7 @@ class DeviceCoordinator:
         if self._active is active:
             self._active = None
         self._discard_prepared_write()
-        self._ithmb_bytes.clear()
-        self._ithmb_cache_bytes = 0
+        self._clear_ithmb_bytes()
         active.session.close()
         self._discovery = replace(
             self._discovery,
@@ -5253,6 +5384,34 @@ class DeviceCoordinator:
             active_candidate_id=None,
         )
 
+    def _read_snapshot_ithmb_payload(
+        self,
+        snapshot: _ArtworkReadSnapshot,
+        path: DevicePath,
+        read: ArtworkRead,
+    ) -> bytes:
+        """Read one cover range, deferring it while a save may change its file."""
+
+        identities = snapshot.identities
+        if identities is None:
+            return self._read_ithmb_payload(
+                snapshot.active, path, offset=read.offset, length=read.length
+            )
+        # Files the save may replace never have a recorded identity.
+        expected = identities.get(_path_key(path))
+        if expected is None:
+            raise ArtworkDeferredError(f"{path} may change during this save")
+        try:
+            return self._read_ithmb_payload(
+                snapshot.active,
+                path,
+                offset=read.offset,
+                length=read.length,
+                expected=expected,
+            )
+        except (ConcurrentModificationError, DevicePathNotFoundError) as error:
+            raise ArtworkDeferredError(str(error)) from error
+
     def _read_ithmb_payload(
         self,
         active: _ActiveConnection,
@@ -5260,12 +5419,15 @@ class DeviceCoordinator:
         *,
         offset: int,
         length: int,
+        expected: FileIdentity | None = None,
     ) -> bytes:
         session = active.session
         generation = active.record.mounted_volume.connection_generation
         identity = session.file_identity(path)
+        if expected is not None and identity != expected:
+            raise ArtworkDeferredError(f"{path} changed after its artwork snapshot")
         key = _IthmbByteCacheKey(generation, path, identity, offset, length)
-        with self._lock:
+        with self._ithmb_lock:
             if self._active is active:
                 cached = self._ithmb_bytes.get(key)
                 if cached is not None:
@@ -5273,6 +5435,8 @@ class DeviceCoordinator:
                     return cached
 
         snapshot = session.read_range_snapshot(path, offset=offset, length=length)
+        if expected is not None and snapshot.identity != expected:
+            raise ArtworkDeferredError(f"{path} changed while it was read")
         key = _IthmbByteCacheKey(
             generation,
             path,
@@ -5280,11 +5444,16 @@ class DeviceCoordinator:
             offset,
             length,
         )
-        with self._lock:
+        with self._ithmb_lock:
             if self._active is active:
                 self._discard_stale_ithmb_bytes(key)
                 self._retain_ithmb_bytes(key, snapshot.data)
         return snapshot.data
+
+    def _clear_ithmb_bytes(self) -> None:
+        with self._ithmb_lock:
+            self._ithmb_bytes.clear()
+            self._ithmb_cache_bytes = 0
 
     def _read_playback_payload(
         self,
