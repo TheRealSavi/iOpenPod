@@ -351,6 +351,10 @@ def test_device_save_preserves_scroll_and_keyboard_focus(
             point = view.visualRect(choice).center()
             QTest.mouseMove(view.viewport(), point)
             QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton, pos=point)
+            # Desktop window systems reactivate the window under a closed popup;
+            # Qt's offscreen platform leaves no window active.
+            page.activateWindow()
+            APPLICATION.processEvents()
         # The controller keeps writes reserved until its worker has finished,
         # after publication has cleared the service's pending value.
         settings.set_device_available(False)

@@ -1021,6 +1021,10 @@ def test_dropdown_heading_restores_idle_appearance_after_leaving(
         QTest.mouseMove(popup, popup.mapFromGlobal(bar.mapToGlobal(QPoint(1, 1))))
         QTest.qWait(220)
         assert not popup.isVisible()
+        # Desktop window systems reactivate the window under a closed popup;
+        # Qt's offscreen platform leaves no window active.
+        bar.activateWindow()
+        APPLICATION.processEvents()
         assert not button.underMouse()
         assert button.grab().toImage() == idle
     finally:

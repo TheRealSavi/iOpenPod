@@ -715,7 +715,7 @@ class PodcastPage(QWidget):
         ):
             return
         self._open_refresh_scheduled = True
-        QTimer.singleShot(0, self._refresh_open_source)
+        QTimer.singleShot(0, self, self._refresh_open_source)
 
     @Slot()
     def _refresh_open_source(self) -> None:

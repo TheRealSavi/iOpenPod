@@ -129,7 +129,7 @@ class HostMediaDropTarget(QObject):
             self.clear()
             self._pending = True
             # Finish the native drag before opening the modal recursion question.
-            QTimer.singleShot(0, lambda: self._deliver(paths))
+            QTimer.singleShot(0, self, lambda: self._deliver(paths))
         else:
             self._overlay.setText(
                 self.tr("Drop to Sync with Host")

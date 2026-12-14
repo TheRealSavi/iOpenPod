@@ -859,7 +859,7 @@ class MainWindow(QMainWindow):
         if not defer_startup and (
             self._sync_controller.needs_recovery or self._sync_controller.needs_cleanup
         ):
-            QTimer.singleShot(0, self._open_sync_workspace)
+            QTimer.singleShot(0, self, self._open_sync_workspace)
         if auto_discover and not defer_startup:
             self.start_device_discovery()
 
@@ -868,7 +868,7 @@ class MainWindow(QMainWindow):
         if self._startup_deferred and (
             self._sync_controller.needs_recovery or self._sync_controller.needs_cleanup
         ):
-            QTimer.singleShot(0, self._open_sync_workspace)
+            QTimer.singleShot(0, self, self._open_sync_workspace)
         self._startup_deferred = False
         self._device_picker.visibilityChanged.connect(
             self._device_picker_visibility_changed

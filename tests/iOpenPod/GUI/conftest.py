@@ -3,7 +3,7 @@
 from collections.abc import Iterator
 
 import pytest
-from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QRect, Qt
+from PySide6.QtCore import QCoreApplication, QEvent, QLocale, QPoint, QRect, Qt
 from PySide6.QtGui import QCursor
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QWidget
@@ -36,6 +36,23 @@ def _reset_input(application: QApplication) -> None:
     surface.deleteLater()
     QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
     application.processEvents()
+
+
+@pytest.fixture(autouse=True)
+def _english_default_locale() -> Iterator[None]:
+    """Expected texts use en_US numbers and dates whatever the host locale is.
+
+    On macOS Qt reads the system locale from the OS, not from LANG, so a
+    uk_UA or de_DE desktop formats 1234 as "1 234" and 10.0 as "10,000".
+    Tests that need another locale still set it themselves.
+    """
+
+    original_locale = QLocale()
+    QLocale.setDefault(QLocale("en_US"))
+    try:
+        yield
+    finally:
+        QLocale.setDefault(original_locale)
 
 
 @pytest.fixture(autouse=True)

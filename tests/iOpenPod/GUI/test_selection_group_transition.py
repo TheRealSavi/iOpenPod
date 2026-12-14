@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (
     QStyleOptionViewItem,
     QWidget,
 )
-from tests.iOpenPod.GUI.application_shell_test_support import APPLICATION
+from tests.iOpenPod.GUI.application_shell_test_support import APPLICATION, wait_until
 from tests.iOpenPod.GUI.motion_test_support import disable_motion
 
 from iOpenPod.app.core.settings.service import SettingsService
@@ -288,7 +288,9 @@ def test_deep_group_keeps_a_frame_while_batched_layout_reaches_its_header(
     grid.setLayoutMode(QListView.LayoutMode.Batched)
     grid.setBatchSize(64)
     grid.doItemsLayout()
-    QTest.qWait(50)
+    # Batched layout takes one event-loop turn per batch; hosts differ in speed.
+    last = model.index(model.rowCount() - 1, 0)
+    wait_until(lambda: grid.visualRect(last).isValid())
     batch_size = grid.batchSize()
     header = model.index(301, 0)
     grid.scrollTo(header, QListView.ScrollHint.PositionAtTop)

@@ -717,7 +717,7 @@ class BackupPage(QWidget):
     def showEvent(self, event: QShowEvent) -> None:
         super().showEvent(event)
         if not self._has_loaded:
-            QTimer.singleShot(0, self.refresh)
+            QTimer.singleShot(0, self, self.refresh)
 
     def changeEvent(self, event: QEvent) -> None:
         if event.type() == QEvent.Type.LanguageChange:
@@ -840,7 +840,7 @@ class BackupPage(QWidget):
     def _queue_catalog(self, device_id: str) -> None:
         self._selected_device_id = device_id
         self._pending_catalog_id = device_id
-        QTimer.singleShot(0, self._load_pending_catalog)
+        QTimer.singleShot(0, self, self._load_pending_catalog)
 
     @Slot()
     def _load_pending_catalog(self) -> None:
@@ -1064,10 +1064,10 @@ class BackupPage(QWidget):
         self._availability_changed()
         if not busy:
             if not self._has_loaded:
-                QTimer.singleShot(0, self.refresh)
+                QTimer.singleShot(0, self, self.refresh)
             else:
-                QTimer.singleShot(0, self._load_pending_catalog)
-            QTimer.singleShot(1_500, self._hide_progress_if_idle)
+                QTimer.singleShot(0, self, self._load_pending_catalog)
+            QTimer.singleShot(1_500, self, self._hide_progress_if_idle)
 
     @Slot()
     @Slot(bool)
@@ -1259,7 +1259,7 @@ class BackupPage(QWidget):
     @Slot(object)
     def _active_ipod_changed(self, _value: object) -> None:
         if self.isVisible() and not self._controller.busy:
-            QTimer.singleShot(0, self.refresh)
+            QTimer.singleShot(0, self, self.refresh)
         self._availability_changed()
 
     @Slot(str, object)
@@ -1276,7 +1276,7 @@ class BackupPage(QWidget):
         self._render_loading()
         self._render_inventory()
         if self.isVisible():
-            QTimer.singleShot(0, self.refresh)
+            QTimer.singleShot(0, self, self.refresh)
 
     @Slot(str)
     def _theme_changed(self, _theme: str) -> None:

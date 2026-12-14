@@ -1,6 +1,11 @@
 """Shared composition helpers for application-shell GUI tests."""
 
-from PySide6.QtWidgets import QApplication, QWidget
+import time
+from collections.abc import Callable
+
+from PySide6.QtGui import QAction
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QMenu, QWidget
 from tests.iOpenPod.playback_test_support import FakePlaybackBackend
 
 from iOpenPod.app.artwork_controller import ArtworkController
@@ -61,6 +66,30 @@ def show_albums(window: QWidget) -> None:
     sidebar = window.findChild(Sidebar)
     assert sidebar is not None
     sidebar.pageRequested.emit(PageId.ALBUMS.value)
+
+
+def wait_until(predicate: Callable[[], bool], timeout: float = 5) -> None:
+    """Run the event loop until a condition holds, instead of a fixed delay."""
+
+    deadline = time.monotonic() + timeout
+    while not predicate() and time.monotonic() < deadline:
+        QTest.qWait(10)
+    assert predicate()
+
+
+def submenu(action: QAction) -> QMenu:
+    """Return the submenu of an action that may be a temporary wrapper.
+
+    PySide6 6.9.3 (the macOS pin, ADR-0094) ties the QMenu wrapper returned by
+    QAction.menu() to the QAction wrapper. Collecting a temporary QAction
+    wrapper, as in ``next(...).menu()``, invalidates the QMenu wrapper although
+    Qt still owns the live menu. Keep the QAction wrapper alive with the menu.
+    """
+
+    menu = action.menu()
+    assert isinstance(menu, QMenu)
+    setattr(menu, "_test_menu_action", action)  # noqa: B010 - not a QMenu attribute
+    return menu
 
 
 def show_settings(window: QWidget) -> None:
