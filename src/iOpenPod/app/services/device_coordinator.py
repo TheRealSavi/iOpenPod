@@ -73,6 +73,7 @@ from iOpenPod.app.library_sync_helper import (
     SyncedTrack,
     publish_sync_helper,
     read_track_sync_paths,
+    release_decoded_sync_helper,
     retain_retagged_sync_details,
 )
 from iOpenPod.app.library_write import WriteItemProgress, WriteProgress
@@ -5218,6 +5219,7 @@ class DeviceCoordinator:
         self._ithmb_cache_bytes = 0
         if active is not None:
             active.session.close()
+        release_decoded_sync_helper()
         self._discovery = replace(self._discovery, active_candidate_id=None)
 
     def _forget_ejected_physical_device_locked(
@@ -5243,6 +5245,7 @@ class DeviceCoordinator:
         self._ithmb_bytes.clear()
         self._ithmb_cache_bytes = 0
         active.session.close()
+        release_decoded_sync_helper()
         self._discovery = replace(
             self._discovery,
             candidates=tuple(

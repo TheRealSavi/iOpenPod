@@ -6,7 +6,7 @@ import hashlib
 import json
 import logging
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import ExitStack, closing
 from dataclasses import dataclass, field, replace
@@ -30,7 +30,11 @@ from iOpenPod.app.ipod_analysis_cache import (
     IPodAnalysisRecord,
     ipod_analysis_cache_identity,
 )
-from iOpenPod.app.media.fingerprint_codec import decode_fingerprint, encode_fingerprint
+from iOpenPod.app.media.fingerprint_codec import (
+    decode_fingerprint,
+    encode_fingerprint,
+    is_packed_fingerprint,
+)
 from iOpenPod.app.media.ratings import whole_star_rating
 from iOpenPod.app.playlist_sync import PlaylistAssociation, playlist_sync_target
 from iOpenPod.app.sync_track_details import track_tag_sha256
@@ -65,6 +69,18 @@ _PHOTOS_PATH = DevicePath("Photos")
 _FORMAT_VERSION = 7
 _MAX_RECORDS = 250_000
 logger = logging.getLogger(__name__)
+# ADR-0308: one decoded helper, keyed by the SHA-256 of its exact bytes. Decoding
+# is pure, so a digest match proves the entry equals a fresh decode; any other
+# writer changes the digest and forces one. Sessions are per save, so the slot is
+# not session-scoped; the Active iPod's owner releases it on deactivation.
+# ponytail: one GIL-atomic tuple slot; add a lock if free-threaded Python is adopted.
+_decoded_helper: tuple[str, _LoadedHelper] | None = None
+
+
+def release_decoded_sync_helper() -> None:
+    """Drop the retained decoded helper when its Active iPod is released."""
+    global _decoded_helper
+    _decoded_helper = None
 
 
 class LibrarySyncHelperError(RuntimeError):
@@ -335,14 +351,34 @@ def retain_retagged_sync_details(
     # the helper fingerprint needed for recovery or durability verification.
     retained_keys = {_track_key_for_track(track) for track in updated.tracks}
     tracks = [record for record in tracks if _track_key(record) in retained_keys]
+    updated_at = Instant.now().to_fixed_offset().format_iso(unit="microsecond")
+    encoded = _encoded_fingerprints(tracks, loaded.encoded_fingerprints)
     payload = _encode_helper(
         tuple(tracks),
         loaded.images,
         library_sha256,
-        updated_at=Instant.now().to_fixed_offset().format_iso(unit="microsecond"),
+        updated_at=updated_at,
         playlists=loaded.playlists,
         include_inline_ratings=loaded.inline_ratings,
+        encoded_fingerprints=encoded,
     )
+    payload_sha256 = hashlib.sha256(payload).hexdigest()
+    if not loaded.inline_ratings and session.is_active:
+        # What _decode_helper(payload) returns: v7 rows carry no rating fields.
+        # Used only if the committed helper's bytes hash to payload_sha256; a
+        # failed commit leaves the old bytes, which then cost one decode.
+        global _decoded_helper
+        _decoded_helper = (
+            payload_sha256,
+            _LoadedHelper(
+                tuple(map(_without_ratings, tracks)),
+                loaded.images,
+                library_sha256,
+                updated_at,
+                playlists=loaded.playlists,
+                encoded_fingerprints=encoded,
+            ),
+        )
     return replace(
         transaction,
         writes=(
@@ -355,7 +391,7 @@ def retain_retagged_sync_details(
             TransactionWrite(
                 LIBRARY_SYNC_HELPER_PATH,
                 payload,
-                FileContent(len(payload), hashlib.sha256(payload).hexdigest()),
+                FileContent(len(payload), payload_sha256),
                 loaded.revision,
             ),
         ),
@@ -724,6 +760,8 @@ class _LoadedHelper:
     ratings: _RatingCatalog = field(default_factory=_RatingCatalog)
     rating_issue: IPodMediaScanIssue | None = None
     inline_ratings: bool = False
+    # Canonical Acoustic Fingerprint -> its stored v7 form, reused by the encoder.
+    encoded_fingerprints: Mapping[str, str] = field(default_factory=dict[str, str])
 
 
 @dataclass(frozen=True, slots=True)
@@ -1400,25 +1438,34 @@ def _load_helper(
             ),
         )
     source = session.read_snapshot(LIBRARY_SYNC_HELPER_PATH)
-    try:
-        loaded = _decode_helper(source.data)
-    except (
-        KeyError,
-        TypeError,
-        ValueError,
-        FpcalcError,
-        json.JSONDecodeError,
-        UnicodeDecodeError,
-    ) as error:
-        return (
-            _LoadedHelper(revision=source.fingerprint, writable=False),
-            IPodMediaScanIssue(
-                "Sync helper",
-                source_text(
-                    "The existing helper is invalid: {error}", error=str(error)
+    global _decoded_helper
+    digest = source.fingerprint.sha256
+    cached = _decoded_helper
+    if cached is not None and cached[0] == digest:
+        loaded = cached[1]
+    else:
+        try:
+            loaded = _decode_helper(source.data)
+        except (
+            KeyError,
+            TypeError,
+            ValueError,
+            FpcalcError,
+            json.JSONDecodeError,
+            UnicodeDecodeError,
+        ) as error:
+            return (
+                _LoadedHelper(revision=source.fingerprint, writable=False),
+                IPodMediaScanIssue(
+                    "Sync helper",
+                    source_text(
+                        "The existing helper is invalid: {error}", error=str(error)
+                    ),
                 ),
-            ),
-        )
+            )
+        if session.is_active:
+            # A store after eject would pin an ejected helper until the next load.
+            _decoded_helper = (digest, loaded)
     return _attach_ratings(session, replace(loaded, revision=source.fingerprint)), None
 
 
@@ -1476,6 +1523,20 @@ def _attach_ratings(session: FilesystemSession, loaded: _LoadedHelper) -> _Loade
         )
 
     return replace(loaded, tracks=tuple(map(attach, loaded.tracks)), ratings=catalog)
+
+
+def _without_ratings(track: IPodTrackFingerprint) -> IPodTrackFingerprint:
+    sync = track.sync
+    if sync is None or (
+        sync.host_rating is None
+        and sync.ipod_rating is None
+        and sync.pending_rating is None
+    ):
+        return track
+    return replace(
+        track,
+        sync=replace(sync, host_rating=None, ipod_rating=None, pending_rating=None),
+    )
 
 
 def _load_rating_catalog(session: FilesystemSession) -> _RatingCatalog:
@@ -1631,6 +1692,7 @@ def _save_helper(
         playlists=playlists,
         include_inline_ratings=loaded.inline_ratings
         and loaded.rating_issue is not None,
+        encoded_fingerprints=loaded.encoded_fingerprints,
     )
     result = session.atomic_write(
         LIBRARY_SYNC_HELPER_PATH,
@@ -1761,13 +1823,19 @@ def _encode_helper(
     updated_at: str,
     playlists: tuple[PlaylistAssociation, ...] = (),
     include_inline_ratings: bool = False,
+    encoded_fingerprints: Mapping[str, str] | None = None,
 ) -> bytes:
     _validate_playlist_associations(playlists)
+    _require_sha256(library_sha256, "Library fingerprint")
     if len(tracks) + len(images) + len(playlists) > _MAX_RECORDS:
         raise LibrarySyncHelperError("The Sync helper contains too many records")
     records = {
         "tracks": [
-            _track_document(item, include_inline_ratings=include_inline_ratings)
+            _track_document(
+                item,
+                include_inline_ratings=include_inline_ratings,
+                encoded_fingerprints=encoded_fingerprints or {},
+            )
             for item in tracks
         ],
         "images": [_image_document(item) for item in images],
@@ -1838,6 +1906,18 @@ def _decode_helper(payload: bytes) -> _LoadedHelper:
         raise ValueError("Sync helper contains duplicate image identities")
     playlists = tuple(_playlist_from_document(item) for item in playlists_raw)
     _validate_playlist_associations(playlists)
+    # Reuse only what the current encoder writes for that value: its packed form
+    # (which decoded to it) or the canonical text itself. Older documents and
+    # non-canonical text are encoded afresh on the next save.
+    encoded_fingerprints = {
+        track.acoustic_fingerprint: stored
+        for track, row in zip(tracks, tracks_raw, strict=True)
+        if version == _FORMAT_VERSION
+        and isinstance(
+            stored := cast("dict[str, object]", row)["acoustic_fingerprint"], str
+        )
+        and (is_packed_fingerprint(stored) or stored == track.acoustic_fingerprint)
+    }
     return _LoadedHelper(
         tracks,
         images,
@@ -1851,6 +1931,7 @@ def _decode_helper(payload: bytes) -> _LoadedHelper:
             and ("host_rating" in sync or "ipod_rating" in sync)
             for row in chain(tracks_raw, images_raw)
         ),
+        encoded_fingerprints=encoded_fingerprints,
     )
 
 
@@ -1873,21 +1954,38 @@ def _validate_playlist_associations(values: tuple[PlaylistAssociation, ...]) -> 
         raise ValueError("Playlist matches must be one-to-one")
 
 
+def _encoded_fingerprints(
+    tracks: list[IPodTrackFingerprint], known: Mapping[str, str]
+) -> dict[str, str]:
+    """Stored forms for these Tracks: known ones reused, only new ones encoded."""
+    return {
+        raw: known[raw] if raw in known else encode_fingerprint(raw)
+        for raw in (track.acoustic_fingerprint for track in tracks)
+    }
+
+
 def _track_document(
-    value: IPodTrackFingerprint, *, include_inline_ratings: bool
+    value: IPodTrackFingerprint,
+    *,
+    include_inline_ratings: bool,
+    encoded_fingerprints: Mapping[str, str],
 ) -> dict[str, object]:
     sync = _sync_document(value.sync)
     if include_inline_ratings and sync is not None and value.sync is not None:
         sync.update(
             host_rating=value.sync.host_rating, ipod_rating=value.sync.ipod_rating
         )
+    acoustic = value.acoustic_fingerprint
+    stored = encoded_fingerprints.get(acoustic)
     return {
         "database_track_id": str(value.database_track_id),
         "track_id": value.track_id,
         "path": str(value.path),
         "size_bytes": value.size_bytes,
         "modified_ns": value.modified_ns,
-        "acoustic_fingerprint": encode_fingerprint(value.acoustic_fingerprint),
+        "acoustic_fingerprint": encode_fingerprint(acoustic)
+        if stored is None
+        else stored,
         "sync": sync,
     }
 

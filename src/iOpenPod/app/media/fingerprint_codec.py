@@ -35,6 +35,12 @@ def encode_fingerprint(value: str) -> str:
     return encoded if len(encoded) < len(canonical) else canonical
 
 
+def is_packed_fingerprint(value: str) -> bool:
+    """Whether a stored fingerprint uses this module's packed form."""
+
+    return value.startswith(_PREFIX)
+
+
 def decode_fingerprint(value: str) -> str:
     """Read legacy raw values or one complete bounded packed stream.
 

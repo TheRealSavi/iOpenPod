@@ -258,3 +258,60 @@ def test_removal_with_retag_prunes_helper_in_its_recoverable_transaction(
         assert current["tracks"][0]["sync"] == original_retained["sync"]
     finally:
         device.coordinator.close()
+
+
+@pytest.mark.parametrize("release", ["eject", "close"])
+def test_consecutive_retag_saves_decode_the_helper_once_until_release(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, release: str
+) -> None:
+    helper.release_decoded_sync_helper()
+    decode = helper._decode_helper  # pyright: ignore[reportPrivateUsage]
+    decoded: list[bytes] = []
+
+    def counting_decode(payload: bytes) -> object:
+        decoded.append(payload)
+        return decode(payload)
+
+    monkeypatch.setattr(helper, "_decode_helper", counting_decode)
+
+    def retained() -> object:
+        return helper._decoded_helper  # pyright: ignore[reportPrivateUsage]
+
+    device = build_device(tmp_path, media_payload=fixture("tone.m4a"))
+    try:
+        helper_path = seed_helper(device)
+        helper.release_decoded_sync_helper()
+        published = [helper_path.read_bytes()]
+        before = device.active
+        for lyrics in ("One", "Two"):
+            track = before.library.tracks[0]
+            desired = replace(
+                before.library,
+                tracks=(
+                    replace(track, metadata=replace(track.metadata, lyrics=lyrics)),
+                    *before.library.tracks[1:],
+                ),
+            )
+            review = device.coordinator.prepare_library(
+                LibraryPreparationRequest(desired, before, 1, 1),
+                lambda _: None,
+                Event(),
+            )
+            assert review.result.prepared is not None, review.result.issues
+            saved = device.coordinator.save_library(
+                review, before, lambda _: None, Event()
+            )
+            assert saved.active is not None, saved.issues
+            before = saved.active
+            published.append(helper_path.read_bytes())
+        assert len(set(published)) == 3
+        # Each save opens its own Filesystem Session; only the first decodes.
+        assert len(decoded) == 1
+        assert retained() is not None
+        if release == "eject":
+            device.coordinator.eject_active_ipod(before)
+        else:
+            device.coordinator.close()
+        assert retained() is None
+    finally:
+        device.coordinator.close()
