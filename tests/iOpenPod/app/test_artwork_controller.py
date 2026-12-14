@@ -2,15 +2,29 @@
 
 import weakref
 from collections.abc import Callable
-from threading import Event
+from dataclasses import replace
+from threading import Event, Lock
 from time import monotonic
 
 import pytest
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
+from device_registry import DEFAULT_DEVICE_REGISTRY, IdentificationStatus
 from iOpenPod.app.artwork_controller import ArtworkController
-from iOpenPod.app.models.artwork import ArtworkImage, ArtworkRequest
+from iOpenPod.app.models.artwork import (
+    ArtworkDeferredError,
+    ArtworkImage,
+    ArtworkRequest,
+)
+from iOpenPod.app.models.device import (
+    ActiveIPod,
+    DeviceCandidate,
+    DeviceCandidateId,
+    DeviceReadiness,
+)
+from iPodDB.library import LibrarySnapshot
+from storage import FileFingerprint
 
 
 def _application() -> QApplication:
@@ -188,3 +202,213 @@ def _wait_until(predicate: Callable[[], bool], timeout_ms: int = 3000) -> None:
         QTest.qWait(10)
     APPLICATION.processEvents()
     assert predicate(), "Timed out waiting for asynchronous artwork work"
+
+
+class _DeferringLoader(_ArtworkLoader):
+    """Defer covers while ``deferring`` is set, then load them normally."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.deferring = True
+
+    def load_artwork(self, request: ArtworkRequest) -> ArtworkImage:
+        if self.deferring:
+            self.requests.append(request)
+            raise ArtworkDeferredError("A save is replacing this iTHMB file")
+        return super().load_artwork(request)
+
+
+def test_deferred_covers_are_not_permanent_misses_and_are_retried() -> None:
+    loader = _DeferringLoader()
+    controller = ArtworkController(loader)
+    unavailable: list[object] = []
+    failed: list[object] = []
+    retry: list[object] = []
+    ready: list[ArtworkImage] = []
+    controller.artworkUnavailable.connect(unavailable.append)
+    controller.artworkFailed.connect(failed.append)
+    controller.artworkRetryReady.connect(retry.append)
+    controller.artworkReady.connect(ready.append)
+    try:
+        controller.request(64, 152)
+        _wait_until(lambda: controller.pending_count == 0)
+        # Repaints while deferred do not queue the same read again.
+        assert controller.request(64, 152) is None
+        assert controller.pending_count == 0
+        assert unavailable == [] and failed == []
+
+        loader.deferring = False
+        _wait_until(lambda: retry == [64])
+        controller.request(64, 152)
+        _wait_until(lambda: bool(ready))
+        assert [request.artwork_id for request in loader.requests] == [64, 64]
+    finally:
+        controller.shutdown()
+
+
+class _OrderedGateLoader(_ArtworkLoader):
+    def __init__(self, gate: Event) -> None:
+        super().__init__(gate=gate)
+        self._lock = Lock()
+
+    def load_artwork(self, request: ArtworkRequest) -> ArtworkImage:
+        with self._lock:
+            self.requests.append(request)
+        assert self.gate is not None
+        self.gate.wait(timeout=2)
+        return ArtworkImage(
+            cache_key=f"device:{request.artwork_id}",
+            artwork_id=request.artwork_id,
+            format_id=1061,
+            width=1,
+            height=1,
+            rgb888=bytes(3),
+        )
+
+
+def test_full_queue_drops_the_oldest_queued_request_for_the_newest() -> None:
+    gate = Event()
+    loader = _OrderedGateLoader(gate)
+    controller = ArtworkController(loader, max_pending=4)
+    ready: list[ArtworkImage] = []
+    controller.artworkReady.connect(ready.append)
+    try:
+        controller.request(1, 64)
+        controller.request(2, 64)
+        # Both workers are now busy; later requests wait in the queue.
+        _wait_until(lambda: len(loader.requests) == 2)
+        for identity in (3, 4, 5):
+            controller.request(identity, 64)
+
+        assert controller.pending_count == 4
+        gate.set()
+        _wait_until(lambda: len(ready) == 4)
+        assert sorted(r.artwork_id for r in loader.requests) == [1, 2, 4, 5]
+        assert controller.pending_count == 0
+        # The dropped request was not marked unavailable.
+        controller.request(3, 64)
+        _wait_until(lambda: len(ready) == 5)
+    finally:
+        gate.set()
+        controller.shutdown()
+
+
+def _active_ipod(
+    *, artwork_sha: str | None = "1" * 64, revision: int = 0
+) -> ActiveIPod:
+    profile = DEFAULT_DEVICE_REGISTRY.profiles[0]
+    return ActiveIPod(
+        DeviceCandidate(
+            DeviceCandidateId("artwork-test"),
+            "Test iPod",
+            "Virtual iPod",
+            "virtual",
+            IdentificationStatus.EXACT,
+            DeviceReadiness.READY,
+            profile,
+            1,
+            1,
+        ),
+        profile,
+        LibrarySnapshot(()),
+        "iTunesDB",
+        FileFingerprint(1, 0, 0, 0, "0" * 64),
+        artwork_database_fingerprint=None
+        if artwork_sha is None
+        else FileFingerprint(1, 0, 0, 0, artwork_sha),
+        artwork_files_revision=revision,
+    )
+
+
+def test_a_save_without_artwork_changes_keeps_decoded_covers() -> None:
+    loader = _ArtworkLoader()
+    controller = ArtworkController(loader)
+    ready: list[ArtworkImage] = []
+    controller.artworkReady.connect(ready.append)
+    before = _active_ipod()
+    try:
+        controller.active_ipod_changed(before)
+        controller.request(64, 152)
+        _wait_until(lambda: bool(ready))
+
+        controller.active_ipod_changed(replace(before, database_name="iTunesDB"))
+        assert controller.request(64, 152) is ready[0]
+    finally:
+        controller.shutdown()
+
+
+@pytest.mark.parametrize(
+    "after",
+    [
+        lambda active: replace(
+            active,
+            artwork_database_fingerprint=FileFingerprint(1, 0, 0, 0, "2" * 64),
+        ),
+        lambda active: replace(active, artwork_files_revision=1),
+        lambda active: replace(active, candidate=replace(active.candidate)),
+    ],
+)
+def test_changed_artwork_sources_clear_decoded_covers(
+    after: Callable[[ActiveIPod], ActiveIPod],
+) -> None:
+    _assert_covers_cleared(_active_ipod(), after)
+
+
+def test_unknown_artworkdb_fingerprints_clear_decoded_covers() -> None:
+    _assert_covers_cleared(
+        _active_ipod(artwork_sha=None),
+        lambda active: replace(active, database_name="iTunesDB"),
+    )
+
+
+class _FailOnceLoader(_ArtworkLoader):
+    def __init__(self) -> None:
+        super().__init__()
+        self.failures = 1
+
+    def load_artwork(self, request: ArtworkRequest) -> ArtworkImage:
+        if self.failures:
+            self.failures -= 1
+            raise OSError("Sharing violation")
+        return super().load_artwork(request)
+
+
+def test_failures_during_an_artwork_preserving_save_are_retried() -> None:
+    loader = _FailOnceLoader()
+    controller = ArtworkController(loader)
+    retry: list[object] = []
+    ready: list[ArtworkImage] = []
+    controller.artworkRetryReady.connect(retry.append)
+    controller.artworkReady.connect(ready.append)
+    before = _active_ipod()
+    try:
+        controller.active_ipod_changed(before)
+        controller.request(64, 152)
+        _wait_until(lambda: controller.pending_count == 0)
+        assert controller.request(64, 152) is None
+        assert controller.pending_count == 0
+
+        controller.active_ipod_changed(replace(before, database_name="iTunesDB"))
+        assert retry == [64]
+        controller.request(64, 152)
+        _wait_until(lambda: bool(ready))
+    finally:
+        controller.shutdown()
+
+
+def _assert_covers_cleared(
+    before: ActiveIPod, after: Callable[[ActiveIPod], ActiveIPod]
+) -> None:
+    loader = _ArtworkLoader()
+    controller = ArtworkController(loader)
+    ready: list[ArtworkImage] = []
+    controller.artworkReady.connect(ready.append)
+    try:
+        controller.active_ipod_changed(before)
+        controller.request(64, 152)
+        _wait_until(lambda: bool(ready))
+
+        controller.active_ipod_changed(after(before))
+        assert controller.request(64, 152) is None
+    finally:
+        controller.shutdown()

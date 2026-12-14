@@ -342,22 +342,15 @@ class TrackTable(QTableView):
     def _theme_changed(self, _theme: str) -> None:
         self.viewport().update()
 
-    def _artwork_changed(self, artwork_id: int) -> None:
-        """Repaint only matching visible artwork cells after an async load."""
+    def _artwork_changed(self, _artwork_id: int) -> None:
+        """Repaint the viewport, as the album grid does (ADR-0314).
 
-        if self.isColumnHidden(TrackColumn.ARTWORK):
-            return
-        model = self.model()
-        first_row = self.rowAt(0)
-        if first_row < 0:
-            return
-        last_row = self.rowAt(max(0, self.viewport().height() - 1))
-        if last_row < 0:
-            last_row = model.rowCount() - 1
-        for row in range(first_row, last_row + 1):
-            index = model.index(row, TrackColumn.ARTWORK)
-            if index.data(TrackRole.ARTWORK_ID) == artwork_id:
-                self.viewport().update(self.visualRect(index))
+        Visible cells whose earlier requests were dropped or deferred then ask
+        again, including after a cancelled or failed save.
+        """
+
+        if not self.isColumnHidden(TrackColumn.ARTWORK):
+            self.viewport().update()
 
     def _artwork_cache_cleared(self) -> None:
         self.viewport().update()

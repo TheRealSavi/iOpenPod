@@ -2,20 +2,31 @@
 
 from __future__ import annotations
 
+import threading
 from collections import OrderedDict
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Protocol
 from weakref import ref
 
-from PySide6.QtCore import QObject, Qt, QThreadPool, Signal, Slot
+from PySide6.QtCore import QObject, Qt, QThreadPool, QTimer, Signal, Slot
 
 from iOpenPod.app.draft_artwork import DraftArtworkLoader
-from iOpenPod.app.models.artwork import ArtworkImage, ArtworkRequest
+from iOpenPod.app.models.artwork import (
+    ArtworkDeferredError,
+    ArtworkImage,
+    ArtworkRequest,
+)
+from iOpenPod.app.models.device import ActiveIPod
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
     from iPodDB.library import ArtworkAsset, TimedArtworkAsset
+
+
+# A deferred cover is asked for again after this delay; the save that deferred
+# it has usually finished or published by then (ADR-0314).
+_DEFERRED_RETRY_MS = 500
 
 
 class ArtworkLoader(Protocol):
@@ -56,8 +67,23 @@ class _ArtworkWork:
         self.key = key
         self.work = work
         self.signals = _ArtworkWorkerSignals()
+        self._state_lock = threading.Lock()
+        self._started = False
+        self._cancelled = False
+
+    def cancel(self) -> bool:
+        """Withdraw queued work; running work cannot be withdrawn."""
+
+        with self._state_lock:
+            if not self._started:
+                self._cancelled = True
+            return self._cancelled
 
     def run(self) -> None:
+        with self._state_lock:
+            if self._cancelled:
+                return
+            self._started = True
         try:
             result = self.work()
         except Exception as error:
@@ -74,6 +100,8 @@ class ArtworkController(QObject):
     artworkReady = Signal(object)
     artworkUnavailable = Signal(object)
     artworkFailed = Signal(object)
+    # A deferred cover may be readable now; views should paint it again.
+    artworkRetryReady = Signal(object)
     generationChanged = Signal(int)
 
     def __init__(
@@ -100,7 +128,13 @@ class ArtworkController(QObject):
         self._request_cache_keys: dict[_RequestKey, str] = {}
         self._pending: set[_RequestKey] = set()
         self._unavailable: set[_RequestKey] = set()
+        self._deferred: set[_RequestKey] = set()
         self._work_items: dict[int, _ArtworkWork] = {}
+        self._active_ipod: ActiveIPod | None = None
+        self._retry_timer = QTimer(self)
+        self._retry_timer.setSingleShot(True)
+        self._retry_timer.setInterval(_DEFERRED_RETRY_MS)
+        self._retry_timer.timeout.connect(self._retry_deferred)
         self._generation = 0
         self._next_token = 0
         self._closed = False
@@ -152,9 +186,9 @@ class ArtworkController(QObject):
                 self._images.move_to_end(cache_key)
                 return image
             self._request_cache_keys.pop(key, None)
-        if key in self._pending or key in self._unavailable:
+        if key in self._pending or key in self._unavailable or key in self._deferred:
             return None
-        if len(self._pending) >= self._max_pending:
+        if len(self._pending) >= self._max_pending and not self._evict_oldest_queued():
             return None
 
         self._next_token += 1
@@ -190,10 +224,33 @@ class ArtworkController(QObject):
         self._thread_pool.start(run)
         return None
 
+    def _evict_oldest_queued(self) -> bool:
+        """Make room for a newly visible request by dropping the oldest queued one."""
+
+        # Tokens increase with each request, so iteration order is oldest first.
+        token = next(
+            (token for token, item in self._work_items.items() if item.cancel()),
+            None,
+        )
+        if token is None:
+            return False
+        evicted = self._work_items.pop(token)
+        self._pending.discard(evicted.key)
+        return True
+
     @Slot(object)
     def active_ipod_changed(self, active_ipod: object) -> None:
+        previous = self._active_ipod
+        self._active_ipod = active_ipod if isinstance(active_ipod, ActiveIPod) else None
         if active_ipod is None:
             self._loader.replace_assets(())
+        elif _same_artwork(previous, self._active_ipod):
+            # A save that left artwork unchanged keeps every decoded cover. A
+            # failure seen during that save may have been transient: retry it.
+            self._deferred |= self._unavailable
+            self._unavailable.clear()
+            self._retry_deferred()
+            return
         self.invalidate()
 
     def invalidate(self) -> None:
@@ -207,6 +264,8 @@ class ArtworkController(QObject):
         self._request_cache_keys.clear()
         self._pending.clear()
         self._unavailable.clear()
+        self._deferred.clear()
+        self._retry_timer.stop()
         self._cache_bytes = 0
         self.generationChanged.emit(self._generation)
 
@@ -215,6 +274,8 @@ class ArtworkController(QObject):
             return
         self._closed = True
         self._generation += 1
+        self._retry_timer.stop()
+        self._deferred.clear()
         self._cancel_queued_work()
         self._loader.replace_assets(())
         self._thread_pool.waitForDone()
@@ -244,6 +305,11 @@ class ArtworkController(QObject):
             return
         if self._closed or key.generation != self._generation:
             return
+        if isinstance(error, ArtworkDeferredError):
+            self._deferred.add(key)
+            if not self._retry_timer.isActive():
+                self._retry_timer.start()
+            return
         self._unavailable.add(key)
         self.artworkUnavailable.emit(key.artwork_id)
         self.artworkFailed.emit(
@@ -259,6 +325,13 @@ class ArtworkController(QObject):
         self._work_items.pop(token, None)
         if isinstance(key, _RequestKey):
             self._pending.discard(key)
+
+    @Slot()
+    def _retry_deferred(self) -> None:
+        artwork_ids = sorted({key.artwork_id for key in self._deferred})
+        self._deferred.clear()
+        for artwork_id in artwork_ids:
+            self.artworkRetryReady.emit(artwork_id)
 
     def _store(self, request_key: _RequestKey, image: ArtworkImage) -> None:
         if image.byte_count > self._cache_byte_limit:
@@ -287,6 +360,20 @@ class ArtworkController(QObject):
         # already be deleted while their queued completion signal is pending.
         self._thread_pool.clear()
         self._work_items.clear()
+
+
+def _same_artwork(previous: ActiveIPod | None, current: ActiveIPod | None) -> bool:
+    """Whether decoded covers still describe the current Active iPod's artwork."""
+
+    return (
+        previous is not None
+        and current is not None
+        and previous.candidate is current.candidate
+        and current.artwork_database_fingerprint is not None
+        and previous.artwork_database_fingerprint
+        == current.artwork_database_fingerprint
+        and previous.artwork_files_revision == current.artwork_files_revision
+    )
 
 
 __all__ = ["ArtworkController", "ArtworkLoadFailure", "ArtworkLoader"]
