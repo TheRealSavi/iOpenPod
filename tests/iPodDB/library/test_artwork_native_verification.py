@@ -189,7 +189,7 @@ def test_independent_verification_enforces_artwork_file_size_limit(
     source, file = with_shared_artwork()
     first, second = source.snapshot.tracks
     desired = replace(source.snapshot, tracks=(replace(first, artwork_id=-2), second))
-    target = replace(TARGET, max_artwork_file_bytes=64)
+    target = replace(TARGET, max_artwork_file_bytes=64, append_shard_bytes=64)
     plan = source.analyze(source.begin_draft(desired), target)
     resources = resources_for(file)
     assert source.prepare(plan, resources).prepared is not None

@@ -34,6 +34,7 @@ from iPodDB.library import (
     SQLiteSource,
     WriteIssue,
     WriteResources,
+    appendable_shard_paths,
     content_sha256,
     is_playback_sidecar,
     remap_playback_sidecar,
@@ -687,6 +688,9 @@ def capture(
                     # their last owner. A required frame must still fail below.
                     continue
                 entries.append(session.stat(path))
+        appendable = appendable_shard_paths(
+            {str(e.path): e.size for e in entries}, plan.target
+        )
         for entry in entries:
             if entry.path.name.startswith(
                 "._"
@@ -712,7 +716,7 @@ def capture(
                         or (
                             entry.path.parent == _ARTWORK
                             and entry.path.name.casefold().startswith(cover_prefixes)
-                            and entry.size < plan.target.max_artwork_file_bytes
+                            and str(entry.path).casefold() in appendable
                         )
                     )
                 )
@@ -762,7 +766,22 @@ def capture(
                 )
                 sources.append(SourceFile(dependency, data))
             else:
-                fingerprint = session.fingerprint(entry.path)
+                try:
+                    fingerprint = session.fingerprint(entry.path)
+                except (StorageOperationError, OSError) as error:
+                    if not (regenerate_all and session.is_active):
+                        raise
+                    reserved_artwork.append(str(entry.path))
+                    artwork_issues.append(
+                        WriteIssue(
+                            "artwork.unreadable_source_regeneration",
+                            "Unreadable thumbnail data will be kept while replacement covers are written to fresh files.",
+                            severity=IssueSeverity.WARNING,
+                            artifact=str(entry.path),
+                            detail=str(error),
+                        )
+                    )
+                    continue
                 dependency = FileDependency(
                     str(entry.path), fingerprint.size, fingerprint.sha256
                 )

@@ -14752,7 +14752,7 @@ Playlists: %3</translation>
     </message>
     <message>
         <source>Output size limits must be positive.</source>
-        <translation>Los límites de tamaño del resultado deben ser positivos.</translation>
+        <translation type="vanished">Los límites de tamaño del resultado deben ser positivos.</translation>
     </message>
     <message>
         <source>Photo &quot;{path}&quot; was prepared using temporary disk space because the memory budget was reached.</source>
@@ -17687,6 +17687,10 @@ Firmware verificado para la familia de actualización {family}: {firmware}.</tra
     <message>
         <source>items</source>
         <translation>elementos</translation>
+    </message>
+    <message>
+        <source>Output size limits must be positive, and the append shard size must not exceed the artwork file size limit.</source>
+        <translation>Los límites de tamaño del resultado deben ser positivos, y el tamaño hasta el que se amplía un archivo de imágenes no debe superar el límite de tamaño de los archivos de imágenes.</translation>
     </message>
 </context>
 <context>

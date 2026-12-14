@@ -462,7 +462,7 @@ def test_corrupt_prepared_timeline_is_withheld(
 
 
 def test_timed_frames_roll_over_shards_and_preserve_captured_prefixes() -> None:
-    target = replace(TIMED_TARGET, max_artwork_file_bytes=64)
+    target = replace(TIMED_TARGET, max_artwork_file_bytes=64, append_shard_bytes=64)
     source = library()
     desired = replace(
         source.snapshot,

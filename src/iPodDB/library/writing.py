@@ -78,6 +78,10 @@ class WriteTarget:
     cover_formats: tuple[CoverFormat, ...] = ()
     chapter_formats: tuple[CoverFormat, ...] = field(default=(), kw_only=True)
     max_artwork_file_bytes: int = 256 * 1024 * 1024
+    # Cover shards at or above this size are not extended: extending rewrites
+    # the whole file, so allocation starts the next F<format>_<n>.ithmb instead
+    # (ADR-0304). Photo shards are governed by max_photo_file_bytes only.
+    append_shard_bytes: int = field(default=32 * 1024 * 1024, kw_only=True)
     # The meaning of this root field is not established across all models.
     # The application supplies the identified Device Profile's creation policy.
     # Retained ArtworkDB root values are never replaced with this seed.

@@ -267,9 +267,17 @@ def analyze(
                 "Database version must be a positive unsigned 32-bit value.",
             )
         )
-    if target.max_database_bytes <= 0 or target.max_artwork_file_bytes <= 0:
+    if (
+        target.max_database_bytes <= 0
+        or target.max_artwork_file_bytes <= 0
+        or not 0 < target.append_shard_bytes <= target.max_artwork_file_bytes
+    ):
         issues.append(
-            WriteIssue("target.invalid_limit", "Output size limits must be positive.")
+            WriteIssue(
+                "target.invalid_limit",
+                "Output size limits must be positive, and the append shard size "
+                "must not exceed the artwork file size limit.",
+            )
         )
     for track in draft.snapshot.tracks:
         old_track = old_tracks.get(track.track_id)

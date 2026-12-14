@@ -1,7 +1,9 @@
 """Coordinated, append-only artwork preparation over caller-supplied assets."""
 
 import logging
+import re
 from collections import Counter
+from collections.abc import Iterable, Mapping
 from dataclasses import replace
 from itertools import pairwise
 
@@ -73,6 +75,50 @@ from iPodDB.library.writing import (
 )
 from iPodDB.shared.binary_struct import binary_fields
 from iPodDB.shared.chunk import ChunkHeader, DatabaseDocument, ParsedChunk
+
+# Beyond this many shards per format, stop starting new ones (ADR-0304): the
+# multi-shard firmware evidence is narrow, so exposure is bounded.
+MAX_SHARDS_PER_FORMAT = 64
+_SHARD_NAME = re.compile(r"ipod_control/artwork/f(\d+)_(\d+)\.ithmb")
+
+
+def shard_layout(paths: Iterable[str]) -> tuple[dict[int, int], dict[int, int]]:
+    """Per format: shard count and newest shard number among captured paths."""
+    counts: dict[int, int] = {}
+    newest: dict[int, int] = {}
+    for path in paths:
+        if match := _SHARD_NAME.fullmatch(path.casefold()):
+            fmt, ordinal = int(match[1]), int(match[2])
+            counts[fmt] = counts.get(fmt, 0) + 1
+            newest[fmt] = max(newest.get(fmt, 0), ordinal)
+    return counts, newest
+
+
+def appendable_shard_paths(
+    sizes: Mapping[str, int], target: WriteTarget
+) -> frozenset[str]:
+    """Case-folded cover shards `append_image` may extend, from their sizes.
+
+    The single rule for allocation and for the Application's byte capture: a
+    shard below `append_shard_bytes`, or at the shard cap the newest shard.
+    Shards that could not fit another frame are never listed.
+    """
+    limit = min(target.max_artwork_file_bytes, 0xFFFFFFFF)
+    counts, newest = shard_layout(sizes)
+    folded = {p.casefold(): size for p, size in sizes.items()}
+    found: set[str] = set()
+    for path, size in folded.items():
+        match = _SHARD_NAME.fullmatch(path)
+        if match is None or size >= limit:
+            continue
+        fmt = int(match[1])
+        if counts[fmt] >= MAX_SHARDS_PER_FORMAT:
+            if int(match[2]) == newest[fmt]:
+                found.add(path)
+        elif size < target.append_shard_bytes:
+            found.add(path)
+    return frozenset(found)
+
 
 logger = logging.getLogger(__name__)
 
@@ -544,6 +590,10 @@ def reconcile_artwork(
         if row.header.db_track_id_ref and row.header.db_track_id_ref in modified_owners:
             rows[identity] = replace(row, header=replace(row.header, db_track_id_ref=0))
 
+    folded_paths = {p.casefold(): p for p in all_paths}
+    shard_counts, shard_newest = shard_layout(inventory)
+    first_open: dict[int, int] = {}
+
     def append_image(format_id: int, payload: bytes) -> tuple[str, int]:
         if resources.file_inventory is None:
             raise ValueError("Artwork encoding requires a captured file inventory.")
@@ -551,12 +601,16 @@ def reconcile_artwork(
             raise ValueError("One thumbnail exceeds the artwork file size limit.")
         # Use only the established F<format>_<shard>.ithmb namespace. The full
         # inventory reserves even files not referenced by the database.
-        number = 1
+        capped = shard_counts.get(format_id, 0) >= MAX_SHARDS_PER_FORMAT
+        if capped:
+            # Exposure bound: stop adding files and fill the newest shard.
+            number = max(shard_newest.get(format_id, 1), 1)
+        else:
+            number = first_open.get(format_id, 1)
+        settled = capped
         while True:
             path = f"iPod_Control/Artwork/F{format_id}_{number}.ithmb"
-            collision = next(
-                (p for p in all_paths if p.casefold() == path.casefold()), None
-            )
+            collision = folded_paths.get(path.casefold())
             if collision is not None:
                 path = collision
             prefix = output_files.get(path)
@@ -567,6 +621,19 @@ def reconcile_artwork(
             ):
                 number += 1
                 continue
+            if (
+                prefix is None
+                and not capped
+                and path in inventory
+                # Extending rewrites the whole file; roll large shards over.
+                and inventory[path].size >= target.append_shard_bytes
+            ):
+                number += 1
+                continue
+            if not settled:
+                # Every lower number is permanently unusable for this save.
+                first_open[format_id] = number
+                settled = True
             if prefix is None and path in inventory:
                 if aligned_offset(inventory[path].size, len(payload)) + len(
                     payload
@@ -596,7 +663,14 @@ def reconcile_artwork(
             if offset + len(payload) <= min(target.max_artwork_file_bytes, 0xFFFFFFFF):
                 prefix.append(bytes(offset - len(prefix)))
                 prefix.append(payload)
+                fresh = path not in inventory and path not in output_files
                 output_files[path] = prefix
+                folded_paths.setdefault(path.casefold(), path)
+                if fresh:
+                    shard_counts[format_id] = shard_counts.get(format_id, 0) + 1
+                    shard_newest[format_id] = max(
+                        shard_newest.get(format_id, 0), number
+                    )
                 all_paths.add(path)
                 return path, offset
             number += 1

@@ -49,6 +49,7 @@ def test_completion_captures_referenced_full_shard_only(
                 return replace(
                     target,
                     max_artwork_file_bytes=204800,
+                    append_shard_bytes=204800,
                     chapter_formats=target.chapter_formats if chapter_formats else (),
                 )
 
@@ -280,5 +281,33 @@ def test_ordinary_cover_refresh_cannot_discard_unreadable_later_groups(
             "Later frame unavailable" in issue.detail for issue in review.result.issues
         )
         assert all(path.read_bytes() == data for path, data in before.items())
+    finally:
+        device.coordinator.close()
+
+
+def test_capped_format_captures_its_oversize_newest_shard_for_appending(
+    tmp_path: Path,
+) -> None:
+    device = build_device(tmp_path)
+    try:
+        directory = device.root / "iPod_Control/Artwork"
+        for number in range(2, 65):
+            (directory / f"F1055_{number}.ithmb").write_bytes(b"\0" * 64)
+        newest = directory / "F1055_64.ithmb"
+        newest.write_bytes(bytes(33 * 1024 * 1024))
+        workspace = LibraryWorkspace()
+        workspace.load(device.active.library)
+        first = workspace.tracks[0]
+        workspace.apply_track_edits(
+            (TrackUpdate(first.track_id, ()),),
+            workspace.edit_revision,
+            artwork=TrackArtworkEdit(BLUE),
+        )
+        review = prepare(device, workspace)
+        assert review.result.prepared is not None, review.result.issues
+        written = {f.relative_path for f in review.result.prepared.artwork_files}
+        assert "iPod_Control/Artwork/F1055_64.ithmb" in written
+        assert "iPod_Control/Artwork/F1055_65.ithmb" not in written
+        assert not (directory / "F1055_65.ithmb").exists()
     finally:
         device.coordinator.close()
