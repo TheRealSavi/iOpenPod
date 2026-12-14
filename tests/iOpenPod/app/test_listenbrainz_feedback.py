@@ -25,6 +25,8 @@ from tests.iOpenPod.lyrics_test_support import MemorySource, SourceProvider, med
 
 from iOpenPod.app.media.recording_id import embedded_recording_mbid
 from iOpenPod.app.media.tag_reader import read_embedded_media
+from iOpenPod.app.playback.backend import PlaybackSourceError
+from iOpenPod.app.scrobbling import service as scrobble_service
 from iOpenPod.app.scrobbling.clients import (
     LISTENBRAINZ_URL,
     ListenBrainzClient,
@@ -576,3 +578,165 @@ def test_feedback_capture_persistence_failure_prevents_network(
     with pytest.raises(OSError, match="disk full"):
         service.run(active, LB, Event(), lambda _: None, ratings=True)
     assert not transport.calls
+
+
+class CountingSource(SourceStub):
+    def __init__(self) -> None:
+        super().__init__()
+        self.checks = 0
+
+    def check(self) -> None:
+        self.checks += 1
+        super().check()
+
+
+def tagged_m4a() -> bytes:
+    stream = io.BytesIO(media("tone.m4a"))
+    parsed = MUTAGEN.File(stream)
+    parsed.tags["----:com.apple.iTunes:MusicBrainz Track Id"] = [MBID.encode()]
+    parsed.save(stream)
+    return stream.getvalue()
+
+
+def rated_service(
+    device: Device,
+    tmp_path: Path,
+    source: SourceStub,
+    provider: object,
+    transport: FeedbackTransport,
+) -> tuple[ScrobbleService, Any, ScrobbleQueue]:
+    queue = ScrobbleQueue(AtomicHostFile(tmp_path / "queue.json"))
+    active = replace(
+        device.active, library=LibrarySnapshot((replace(track(count=0), rating=100),))
+    )
+    service = ScrobbleService(
+        source,
+        queue,
+        MemoryCredentials(),
+        clients=lambda _: ListenBrainzClient(transport),
+        clock=lambda: NOW,
+        media=provider,  # type: ignore[arg-type]
+    )
+    return service, active, queue
+
+
+def test_tag_parsing_bounds_full_checkpoints(
+    device: Device, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(scrobble_service, "_monotonic", lambda: 100.0)
+    payload = tagged_m4a()
+    parser_calls = 0
+
+    def count_parser_call() -> None:
+        nonlocal parser_calls
+        parser_calls += 1
+
+    read_embedded_media(MemorySource(payload, "tone.m4a"), checkpoint=count_parser_call)
+    source = CountingSource()
+    transport = FeedbackTransport({"status": "ok"})
+    service, active, _ = rated_service(
+        device,
+        tmp_path,
+        source,
+        SourceProvider({1: MemorySource(payload, "tone.m4a")}),
+        transport,
+    )
+    result = service.run(active, LB, Event(), lambda _: None, ratings=True)
+    assert result.feedback_accepted == 1 and len(transport.calls) == 1
+    assert parser_calls > 10
+    # One full check before and one after parsing; network checks are unchanged.
+    assert source.checks < parser_calls
+
+
+def test_disconnect_during_media_open_never_becomes_missing_mbid_feedback(
+    device: Device, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(scrobble_service, "_monotonic", lambda: 100.0)
+    source = SourceStub()
+
+    class UnpluggingProvider:
+        def open_playback_source(self, track: object) -> object:
+            source.disconnected = True
+            raise PlaybackSourceError("Track disconnected")
+
+    transport = FeedbackTransport({"recording_mbid": OTHER_MBID}, {"status": "ok"})
+    service, active, queue = rated_service(
+        device, tmp_path, source, UnpluggingProvider(), transport
+    )
+    with pytest.raises(StorageError, match="disconnected"):
+        service.run(active, LB, Event(), lambda _: None, ratings=True)
+    assert transport.calls == []
+    assert not queue.load().feedback
+
+
+def test_disconnect_while_parsing_stops_before_network(
+    device: Device, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(scrobble_service, "_monotonic", lambda: 100.0)
+    source = SourceStub()
+    media_source = MemorySource(tagged_m4a(), "tone.m4a")
+    original_read = media_source.read_at
+
+    def unplug_after_read(offset: int, length: int) -> bytes:
+        source.disconnected = True
+        return original_read(offset, length)
+
+    media_source.read_at = unplug_after_read  # type: ignore[method-assign]
+    transport = FeedbackTransport({"status": "ok"})
+    service, active, queue = rated_service(
+        device, tmp_path, source, SourceProvider({1: media_source}), transport
+    )
+    with pytest.raises(StorageError, match="disconnected"):
+        service.run(active, LB, Event(), lambda _: None, ratings=True)
+    assert transport.calls == []
+    assert not queue.load().feedback
+
+
+def test_parser_checks_resume_after_interval_and_cancel_immediately(
+    device: Device, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = [100.0]
+    monkeypatch.setattr(scrobble_service, "_monotonic", lambda: now[0])
+    payload = tagged_m4a()
+
+    def advancing_source() -> MemorySource:
+        media_source = MemorySource(payload, "tone.m4a")
+        original_read = media_source.read_at
+
+        def advance(offset: int, length: int) -> bytes:
+            now[0] += scrobble_service.METADATA_CHECK_INTERVAL
+            return original_read(offset, length)
+
+        media_source.read_at = advance  # type: ignore[method-assign]
+        return media_source
+
+    source = CountingSource()
+    service, active, _ = rated_service(
+        device,
+        tmp_path,
+        source,
+        SourceProvider({1: advancing_source()}),
+        FeedbackTransport({"status": "ok"}),
+    )
+    service.run(active, LB, Event(), lambda _: None, ratings=True)
+    reads = len(service._media.sources[1].reads)  # type: ignore[union-attr]
+    # Before, after, and network checks plus one per interval-crossing read.
+    assert source.checks > reads
+
+    cancelled = Event()
+    cancelling = MemorySource(payload, "tone.m4a")
+    original_read = cancelling.read_at
+
+    def cancel_during_parse(offset: int, length: int) -> bytes:
+        cancelled.set()
+        return original_read(offset, length)
+
+    cancelling.read_at = cancel_during_parse  # type: ignore[method-assign]
+    now[0] = 100.0
+    transport = FeedbackTransport({"status": "ok"})
+    service, active, _ = rated_service(
+        device, tmp_path / "cancel", source, SourceProvider({1: cancelling}), transport
+    )
+    result = service.run(active, LB, cancelled, lambda _: None, ratings=True)
+    assert result.cancelled and transport.calls == []
+    assert len(cancelling.reads) == 1
