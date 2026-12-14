@@ -586,3 +586,34 @@ def test_posix_child_reads_pinned_file_when_input_path_is_replaced(
             checkpoint=lambda: None,
         )
     assert len(processes) == 1 and processes[0].returncode == 0
+
+
+_REPORT_NICE = "import os; print(os.getpriority(os.PRIO_PROCESS, 0))"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX niceness")
+@pytest.mark.parametrize("low_priority", [False, True])
+def test_low_priority_lowers_posix_child_niceness(low_priority: bool) -> None:
+    base = os.getpriority(os.PRIO_PROCESS, 0)
+    result = run_media_tool(
+        HostPath(sys.executable),
+        ("-c", _REPORT_NICE),
+        checkpoint=lambda: None,
+        low_priority=low_priority,
+        timeout_seconds=10,
+    )
+    assert int(result.stdout) == (max(base, 10) if low_priority else base)
+
+
+def test_low_priority_without_setpriority_keeps_default(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delattr(os, "setpriority", raising=False)
+    result = run_media_tool(
+        HostPath(sys.executable),
+        ("-c", "print('ok')"),
+        checkpoint=lambda: None,
+        low_priority=True,
+        timeout_seconds=10,
+    )
+    assert result.stdout.strip() == b"ok"

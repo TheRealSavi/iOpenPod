@@ -230,6 +230,21 @@ def run_media_tool(
     )
 
 
+_POSIX_LOW_PRIORITY_NICE = 10
+
+
+def _lower_posix_priority(pid: int) -> None:
+    """Nice a just-spawned child without ``preexec_fn``, which is unsafe with threads.
+
+    Linux applies this to the child's main thread; threads it spawns later inherit it.
+    Best effort: a vanished child or restricted environment keeps normal priority.
+    """
+    setpriority = getattr(os, "setpriority", None)
+    if setpriority is not None:
+        with suppress(OSError):
+            setpriority(os.PRIO_PROCESS, pid, _POSIX_LOW_PRIORITY_NICE)
+
+
 def _run_media_tool(
     executable: HostPath,
     arguments: tuple[str, ...],
@@ -262,6 +277,8 @@ def _run_media_tool(
             "media.tool_unavailable",
             f"Could not start {executable.path.name}: {error}. Install the tool and check its executable permissions and PATH, then retry Sync.",
         ) from error
+    if low_priority:
+        _lower_posix_priority(process.pid)
     assert process.stdout is not None and process.stderr is not None
     stdout, stderr = (
         _Pipe(max_output_bytes)

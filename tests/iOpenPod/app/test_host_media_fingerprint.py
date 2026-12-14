@@ -87,6 +87,8 @@ class _CompletedProcess:
         self.stderr = io.BytesIO(stderr)
         self.returncode = returncode
         self.killed = False
+        # Never a live process: a low-priority launch's setpriority fails harmlessly.
+        self.pid = -1
 
     def poll(self) -> int | None:
         return self.returncode
