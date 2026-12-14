@@ -46,30 +46,38 @@ def reconcile_keyed_rows[Row](
     old_by_key = {key(item): item for item in current}
     replacement_keys = {key(item) for item in replacement}
     rows = list(current)
+    keys = [key(item) for item in current]
 
-    for row in range(len(rows) - 1, -1, -1):
-        if key(rows[row]) in replacement_keys:
+    # Remove each contiguous run of vanished keys with one notification and
+    # one commit, walking backwards so earlier row numbers stay valid.
+    row = len(rows) - 1
+    while row >= 0:
+        if keys[row] in replacement_keys:
+            row -= 1
             continue
-        model.beginRemoveRows(_ROOT_INDEX, row, row)
-        rows.pop(row)
+        last = row
+        while row > 0 and keys[row - 1] not in replacement_keys:
+            row -= 1
+        model.beginRemoveRows(_ROOT_INDEX, row, last)
+        del rows[row : last + 1]
+        del keys[row : last + 1]
         commit(tuple(rows))
         model.endRemoveRows()
+        row -= 1
 
     for target, replacement_item in enumerate(replacement):
         replacement_key = key(replacement_item)
-        if target < len(rows) and key(rows[target]) == replacement_key:
+        if target < len(rows) and keys[target] == replacement_key:
             continue
-        source = next(
-            (
-                row
-                for row in range(target + 1, len(rows))
-                if key(rows[row]) == replacement_key
-            ),
-            None,
-        )
+        try:
+            # list.index scans in C; a move is rare next to plain inserts.
+            source = keys.index(replacement_key, target + 1)
+        except ValueError:
+            source = None
         if source is None:
             model.beginInsertRows(_ROOT_INDEX, target, target)
             rows.insert(target, replacement_item)
+            keys.insert(target, replacement_key)
             commit(tuple(rows))
             model.endInsertRows()
             continue
@@ -82,6 +90,7 @@ def reconcile_keyed_rows[Row](
         ):
             raise RuntimeError("Qt rejected a valid keyed projection row move")
         rows.insert(target, rows.pop(source))
+        keys.insert(target, keys.pop(source))
         commit(tuple(rows))
         model.endMoveRows()
 

@@ -135,7 +135,11 @@ class TrackTableModel(QAbstractTableModel):
             )
             self._tracks = tracks
             self._playlist_positions = positions
-            self._search_texts = tuple(_search_text(track) for track in tracks)
+            # Search text depends only on its own Track: refresh changed rows.
+            search_texts = list(self._search_texts)
+            for row in changed_rows:
+                search_texts[row] = _search_text(tracks[row])
+            self._search_texts = tuple(search_texts)
             self._emit_changed_rows(changed_rows)
             return
 

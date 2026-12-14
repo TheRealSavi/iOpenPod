@@ -27,6 +27,7 @@ from iPodDB.library import MediaKind
 if TYPE_CHECKING:
     from iOpenPod.app.models.sync_selection import SyncSelection
     from iOpenPod.app.models.track_table_model import TrackTableModel
+    from iPodDB.library import Track
 
 _ROOT_INDEX = QModelIndex()
 _UNKNOWN_ALBUM_SOURCE = cast(
@@ -99,7 +100,11 @@ class AlbumListModel(QAbstractListModel):
         self._tracks = tracks
         self._media_kind = media_kind
         self._albums: tuple[AlbumSummary, ...] = ()
-        self._search_texts: tuple[str, ...] = ()
+        # Built on first search read so each structural commit skips the O(rows) text rebuild.
+        self._search_texts: tuple[str, ...] | None = None
+        # Track snapshot the rows were last projected from; a tuple is
+        # immutable, so the same object always yields the same projection.
+        self._projected_from: tuple[Track, ...] | None = None
         self._check_state_cache: dict[int, Qt.CheckState] = {}
         self._rows_by_track_id: dict[int, set[int]] | None = None
         self._sync_selection: SyncSelection | None = None
@@ -190,7 +195,7 @@ class AlbumListModel(QAbstractListModel):
         if role == AlbumRole.DURATION_MS:
             return album.duration_ms
         if role == AlbumRole.SEARCH_TEXT:
-            return self._search_texts[index.row()]
+            return self._search_text_at(index.row())
         if role == AlbumRole.ARTWORK_SEED:
             return album.artwork_seed
         if role == AlbumRole.ARTWORK_ID:
@@ -235,17 +240,18 @@ class AlbumListModel(QAbstractListModel):
         for track in self._tracks.tracks:
             if track.media_kind is not self._media_kind:
                 continue
-            album = accumulators.get(track.album_key)
+            album_key = track.album_key
+            album = accumulators.get(album_key)
             if album is None:
-                accumulators[track.album_key] = _AlbumAccumulator(
-                    key=track.album_key,
+                accumulators[album_key] = _AlbumAccumulator(
+                    key=album_key,
                     title=track.album,
                     artist=track.effective_album_artist,
                     year=track.year,
                     track_count=1,
                     duration_ms=max(0, track.length_ms),
                     artwork_id=track.artwork_id,
-                    artwork_seed=stable_artwork_seed(track.album_key),
+                    artwork_seed=stable_artwork_seed(album_key),
                     artist_key=track.artist_key,
                     genre_keys={track.genre_key} if track.genre_key else set(),
                     track_ids=[track.track_id],
@@ -282,12 +288,18 @@ class AlbumListModel(QAbstractListModel):
         self._check_state_cache.clear()
         self._rows_by_track_id = None
         self._albums = summaries
-        self._search_texts = tuple(
-            "\x1f".join((album.title, album.artist, str(album.year))).casefold()
-            for album in summaries
-        )
+        self._search_texts = None
+
+    def _search_text_at(self, row: int) -> str:
+        if self._search_texts is None:
+            self._search_texts = tuple(
+                "\x1f".join((album.title, album.artist, str(album.year))).casefold()
+                for album in self._albums
+            )
+        return self._search_texts[row]
 
     def _source_reset(self) -> None:
+        self._projected_from = self._tracks.tracks
         self.beginResetModel()
         self._commit(self._project())
         self.endResetModel()
@@ -303,6 +315,11 @@ class AlbumListModel(QAbstractListModel):
         self._source_changed()
 
     def _source_changed(self, *_args: object) -> None:
+        snapshot = self._tracks.tracks
+        if snapshot is self._projected_from:
+            # One replace_tracks emits a dataChanged per run; project once.
+            return
+        self._projected_from = snapshot
         reconcile_keyed_rows(
             self,
             self._albums,
