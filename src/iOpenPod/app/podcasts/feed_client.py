@@ -344,6 +344,8 @@ def request_podcast_bytes(
     feed_url: str = "",
     access: PodcastAccess | None = None,
     credentials: PodcastCredentials | None = None,
+    user_agent: str = _USER_AGENT,
+    allow_url: Callable[[str], bool] | None = None,
 ) -> tuple[bytes, str]:
     """Fetch a bounded Podcast resource and return its bytes and final HTTP(S) URL."""
     deadline = time.monotonic() + _REQUEST_DEADLINE_SECONDS
@@ -357,7 +359,7 @@ def request_podcast_bytes(
     request = Request(
         url,
         headers={
-            "User-Agent": _USER_AGENT,
+            "User-Agent": user_agent,
             "Accept": accept,
             "Accept-Encoding": "identity",
         },
@@ -370,6 +372,7 @@ def request_podcast_bytes(
             feed_url=feed_url,
             access=access,
             credentials=credentials,
+            allow_url=allow_url,
         ) as response:
             check()
             final_url = normalize_feed_url(response.url)

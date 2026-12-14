@@ -18,6 +18,7 @@ from iOpenPod.app.podcasts.errors import (
 from iOpenPod.app.podcasts.identity import normalize_feed_url
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from http.client import HTTPMessage, HTTPResponse
     from typing import IO
 
@@ -36,9 +37,15 @@ def _origin(url: str) -> tuple[str, str | None, int]:
 
 
 class _PodcastRedirects(HTTPRedirectHandler):
-    def __init__(self, feed_url: str, authorization: str) -> None:
+    def __init__(
+        self,
+        feed_url: str,
+        authorization: str,
+        allow_url: Callable[[str], bool] | None = None,
+    ) -> None:
         self.feed_url = feed_url
         self.authorization = authorization
+        self.allow_url = allow_url
 
     def authorize(self, request: Request) -> None:
         if self.authorization and _origin(request.full_url) == _origin(self.feed_url):
@@ -58,6 +65,8 @@ class _PodcastRedirects(HTTPRedirectHandler):
             raise PodcastFeedError(
                 "The Podcast request redirected to an unsupported URL."
             )
+        if self.allow_url is not None and not self.allow_url(normalized):
+            raise PodcastFeedError("The request redirected to an unsupported host.")
         if (
             urlsplit(req.full_url).scheme == "https"
             and urlsplit(normalized).scheme != "https"
@@ -78,6 +87,7 @@ def open_podcast_request(
     feed_url: str = "",
     access: PodcastAccess | None = None,
     credentials: PodcastCredentials | None = None,
+    allow_url: Callable[[str], bool] | None = None,
 ) -> HTTPResponse:
     """Open with at most one Basic retry, without global openers or shared headers.
 
@@ -98,7 +108,7 @@ def open_podcast_request(
             authorization = "Basic " + base64.b64encode(
                 f"{login.username}:{login.password}".encode()
             ).decode("ascii")
-        redirects = _PodcastRedirects(authority, authorization)
+        redirects = _PodcastRedirects(authority, authorization, allow_url)
         outgoing = Request(url, headers=dict(request.header_items()))
         outgoing.remove_header("Authorization")
         redirects.authorize(outgoing)

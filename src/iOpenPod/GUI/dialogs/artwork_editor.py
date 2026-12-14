@@ -46,7 +46,9 @@ from PySide6.QtWidgets import (
 )
 
 from iOpenPod.app.artwork_import import ArtworkImportController
+from iOpenPod.app.artwork_search import artwork_search_text
 from iOpenPod.app.library_workspace import TrackArtworkEdit
+from iOpenPod.GUI.dialogs.artwork_search import ArtworkSearchDialog
 from iOpenPod.GUI.presentation.i18n.text import english_count_fallback
 from iOpenPod.GUI.presentation.pixmap_cache import PixmapCache
 from iOpenPod.GUI.widgets.app_combo_box import AppComboBox
@@ -583,6 +585,7 @@ class ArtworkEditor(QWidget):
         self._selected_time = 0
         self._import_target: int | None = None
         self._importer = ArtworkImportController(self)
+        self._search_text = artwork_search_text(tracks)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -620,10 +623,13 @@ class ArtworkEditor(QWidget):
         self._choose_button.setObjectName("chooseTrackArtwork")
         self._choose_button.clicked.connect(self._choose)
         buttons.addWidget(self._choose_button)
+        self._find_button = ActionButton(self.tr("Find Artwork Online…"), self)
+        self._find_button.setObjectName("findTrackArtworkOnline")
+        self._find_button.clicked.connect(self._find_online)
+        buttons.addWidget(self._find_button)
         self._remove_button = ActionButton(self.tr("Remove Entry"), self)
         self._remove_button.setObjectName("removeTimedArtwork")
         self._remove_button.clicked.connect(self.remove_selected_entry)
-        buttons.addWidget(self._remove_button)
         buttons.addStretch(1)
         controls.addLayout(buttons)
         shared_buttons = QHBoxLayout()
@@ -633,6 +639,7 @@ class ArtworkEditor(QWidget):
         )
         self._clear_button.setObjectName("clearTrackArtwork")
         self._clear_button.clicked.connect(self.clear_artwork)
+        shared_buttons.addWidget(self._remove_button)
         shared_buttons.addWidget(self._clear_button)
         self._consolidate_button = ActionButton(self.tr("Consolidate Artwork…"), self)
         self._consolidate_button.setObjectName("consolidateTrackArtwork")
@@ -903,6 +910,19 @@ class ArtworkEditor(QWidget):
         self._import_target = self._selected_time
         self._importer.start(HostPath(Path(path)))
 
+    def _find_online(self) -> None:
+        dialog = ArtworkSearchDialog(self._search_text, self)
+        target = self._selected_time
+        try:
+            accepted = dialog.exec() == QDialog.DialogCode.Accepted
+            result = dialog.selected_result if accepted else None
+        finally:
+            # The dialog retains every downloaded image until it is deleted.
+            dialog.deleteLater()
+        if result is not None:
+            self._import_target = target
+            self._importer.start_bytes(result.payload, result.source_name)
+
     def _consolidate(self) -> None:
         dialog = ConsolidateArtworkDialog(
             self._artwork_ids,
@@ -934,6 +954,7 @@ class ArtworkEditor(QWidget):
 
     def _import_busy_changed(self, busy: bool) -> None:
         self._choose_button.setEnabled(not busy)
+        self._find_button.setEnabled(not busy)
         self._clear_button.setEnabled(not busy)
         self._consolidate_button.setEnabled(not busy)
         self._entries.setEnabled(not busy)
@@ -1008,6 +1029,7 @@ class ArtworkEditor(QWidget):
     def retranslate_ui(self) -> None:
         self._entries.setAccessibleName(self.tr("Chapter artwork"))
         self._choose_button.setText(self.tr("Choose Artwork…"))
+        self._find_button.setText(self.tr("Find Artwork Online…"))
         self._remove_button.setText(self.tr("Remove Entry"))
         self._clear_button.setText(self.tr("Clear Artwork"))
         self._consolidate_button.setText(self.tr("Consolidate Artwork…"))
@@ -1110,6 +1132,7 @@ class ArtworkEditor(QWidget):
             and 0 <= self._selected_time < 0xFFFFFFFF
             and not self.busy
         )
+        self._find_button.setEnabled(self._choose_button.isEnabled())
         self._remove_button.setEnabled(
             source is not None
             and (has_zero or len(frames or ()) == 1)

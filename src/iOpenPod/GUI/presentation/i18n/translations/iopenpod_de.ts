@@ -664,6 +664,80 @@ iOpenPod kann den Timer über diese Verbindung weder auslesen noch ändern.</tra
         <source>Current iPod artwork • reference %1</source>
         <translation type="vanished">Aktuelles iPod-Cover · Referenz %1</translation>
     </message>
+    <message>
+        <source>Find Artwork Online…</source>
+        <translation>Cover online suchen…</translation>
+    </message>
+</context>
+<context>
+    <name>ArtworkSearchDialog</name>
+    <message>
+        <source>Find Artwork Online</source>
+        <translation>Cover online suchen</translation>
+    </message>
+    <message>
+        <source>Search iTunes and MusicBrainz for album artwork. Only the search text is sent.</source>
+        <translation>Durchsuchen Sie iTunes und MusicBrainz nach Albumcovern. Es wird nur der Suchtext gesendet.</translation>
+    </message>
+    <message>
+        <source>Album and artist</source>
+        <translation>Album und Künstler</translation>
+    </message>
+    <message>
+        <source>Artwork search text</source>
+        <translation>Suchtext für Cover</translation>
+    </message>
+    <message>
+        <source>Search</source>
+        <translation>Suchen</translation>
+    </message>
+    <message>
+        <source>Artwork search results</source>
+        <translation>Suchergebnisse für Cover</translation>
+    </message>
+    <message>
+        <source>Use Artwork</source>
+        <translation>Cover verwenden</translation>
+    </message>
+    <message>
+        <source>Edit the search text, then choose Search.</source>
+        <translation>Bearbeiten Sie den Suchtext und wählen Sie dann „Suchen“.</translation>
+    </message>
+    <message>
+        <source>Search stopped.</source>
+        <translation>Suche angehalten.</translation>
+    </message>
+    <message>
+        <source>Searching…</source>
+        <translation>Suche läuft…</translation>
+    </message>
+    <message>
+        <source>Stop</source>
+        <translation>Stopp</translation>
+    </message>
+    <message>
+        <source>%1 × %2 px</source>
+        <translation>%1 × %2 px</translation>
+    </message>
+    <message numerus="yes">
+        <source>%n result(s) found.</source>
+        <translation>
+            <numerusform>%n Ergebnis gefunden.</numerusform>
+            <numerusform>%n Ergebnisse gefunden.</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>Artwork search is unavailable. Check your connection and try again.</source>
+        <translation>Die Coversuche ist nicht verfügbar. Prüfen Sie Ihre Verbindung und versuchen Sie es erneut.</translation>
+    </message>
+    <message>
+        <source>No artwork found. Try different search text.</source>
+        <translation>Kein Cover gefunden. Versuchen Sie einen anderen Suchtext.</translation>
+    </message>
+    <message>
+        <source>%1 could not be reached.</source>
+        <translation>%1 war nicht erreichbar.</translation>
+    </message>
 </context>
 <context>
     <name>ArtworkView</name>
@@ -17687,6 +17761,10 @@ Verifizierte Firmware für Updater-Familie {family}: {firmware}.</translation>
     <message>
         <source>items</source>
         <translation>Einträge</translation>
+    </message>
+    <message>
+        <source>The request redirected to an unsupported host.</source>
+        <translation>Die Anfrage wurde auf einen nicht unterstützten Server umgeleitet.</translation>
     </message>
 </context>
 <context>
