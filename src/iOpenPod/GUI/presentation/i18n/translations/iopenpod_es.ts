@@ -664,6 +664,80 @@ iOpenPod no puede leer ni cambiar el temporizador a través de esta conexión.</
         <source>Current iPod artwork • reference %1</source>
         <translation type="vanished">Portada actual del iPod — referencia %1</translation>
     </message>
+    <message>
+        <source>Find Artwork Online…</source>
+        <translation>Buscar portada en línea…</translation>
+    </message>
+</context>
+<context>
+    <name>ArtworkSearchDialog</name>
+    <message>
+        <source>Find Artwork Online</source>
+        <translation>Buscar portada en línea</translation>
+    </message>
+    <message>
+        <source>Search iTunes and MusicBrainz for album artwork. Only the search text is sent.</source>
+        <translation>Busca portadas de álbumes en iTunes y MusicBrainz. Solo se envía el texto de búsqueda.</translation>
+    </message>
+    <message>
+        <source>Album and artist</source>
+        <translation>Álbum y artista</translation>
+    </message>
+    <message>
+        <source>Artwork search text</source>
+        <translation>Texto de búsqueda de portadas</translation>
+    </message>
+    <message>
+        <source>Search</source>
+        <translation>Buscar</translation>
+    </message>
+    <message>
+        <source>Artwork search results</source>
+        <translation>Resultados de búsqueda de portadas</translation>
+    </message>
+    <message>
+        <source>Use Artwork</source>
+        <translation>Usar portada</translation>
+    </message>
+    <message>
+        <source>Edit the search text, then choose Search.</source>
+        <translation>Edita el texto de búsqueda y elige «Buscar».</translation>
+    </message>
+    <message>
+        <source>Search stopped.</source>
+        <translation>Búsqueda detenida.</translation>
+    </message>
+    <message>
+        <source>Searching…</source>
+        <translation>Buscando…</translation>
+    </message>
+    <message>
+        <source>Stop</source>
+        <translation>Detener</translation>
+    </message>
+    <message>
+        <source>%1 × %2 px</source>
+        <translation>%1 × %2 px</translation>
+    </message>
+    <message numerus="yes">
+        <source>%n result(s) found.</source>
+        <translation>
+            <numerusform>Se encontró %n resultado.</numerusform>
+            <numerusform>Se encontraron %n resultados.</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>Artwork search is unavailable. Check your connection and try again.</source>
+        <translation>La búsqueda de portadas no está disponible. Comprueba la conexión y vuelve a intentarlo.</translation>
+    </message>
+    <message>
+        <source>No artwork found. Try different search text.</source>
+        <translation>No se encontró ninguna portada. Prueba con otro texto de búsqueda.</translation>
+    </message>
+    <message>
+        <source>%1 could not be reached.</source>
+        <translation>No se pudo conectar con %1.</translation>
+    </message>
 </context>
 <context>
     <name>ArtworkView</name>
@@ -17687,6 +17761,10 @@ Firmware verificado para la familia de actualización {family}: {firmware}.</tra
     <message>
         <source>items</source>
         <translation>elementos</translation>
+    </message>
+    <message>
+        <source>The request redirected to an unsupported host.</source>
+        <translation>La solicitud se ha redirigido a un servidor no compatible.</translation>
     </message>
 </context>
 <context>

@@ -739,6 +739,10 @@ alongside their titles and start times. Existing unmatched Artwork Display Times
 remain accessible; changing Chapter metadata never silently moves or deletes images.
 Applied artwork edits preview in the Player before a Library save, including
 untouched retained images within an edited sequence.
+**Find Artwork Online…** searches iTunes and MusicBrainz for the shared Album and
+Album Artist as soon as its dialog opens; empty search text sends nothing. Only
+the search text is sent, downloads are limited to allow-listed HTTPS hosts, and a
+chosen image follows the Host import, crop, and apply path. See ADR-0313.
 Drafts retain references to untouched images; preparation writes ordered time
 groups and preserves later images during ordinary cover replacement. Explicit
 timelines also supply configured chapter representations and count each saved

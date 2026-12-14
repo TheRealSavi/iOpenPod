@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import logging
+from io import BytesIO
 from threading import Event
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, BinaryIO
 
 from PIL import Image, ImageOps, UnidentifiedImageError
 from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, Signal, Slot
@@ -42,21 +43,10 @@ def import_artwork(
             max_bytes=_MAX_ENCODED_BYTES,
         ) as captured:
             checkpoint()
-            with (
-                LocalHostFile.observe(captured.snapshot).open_read(
-                    checkpoint=checkpoint
-                ) as stream,
-                Image.open(stream) as opened,
-            ):
-                _validate_dimensions(*opened.size)
-                checkpoint()
-                oriented = ImageOps.exif_transpose(opened)
-                _validate_dimensions(*oriented.size)
-                checkpoint()
-                rgb = rgb_image(oriented)
-                pixels = ArtworkPixels(rgb.width, rgb.height, rgb.tobytes())
-                checkpoint()
-                return pixels
+            with LocalHostFile.observe(captured.snapshot).open_read(
+                checkpoint=checkpoint
+            ) as stream:
+                return _decode(stream, checkpoint)
     except UnidentifiedImageError as error:
         raise ArtworkImportError(
             "The selected file is not a supported image."
@@ -71,6 +61,45 @@ def import_artwork(
         raise ArtworkImportError(
             f"The artwork image could not be decoded: {error}"
         ) from error
+
+
+def decode_artwork_bytes(
+    payload: bytes,
+    *,
+    checkpoint: Callable[[], None],
+) -> ArtworkPixels:
+    """Decode downloaded JPEG or PNG bytes with the Host import rules."""
+
+    if len(payload) > _MAX_ENCODED_BYTES:
+        raise ArtworkImportError("The artwork image is too large.")
+    try:
+        return _decode(BytesIO(payload), checkpoint, formats=("JPEG", "PNG"))
+    except (UnidentifiedImageError, Image.DecompressionBombError) as error:
+        raise ArtworkImportError("The artwork is not a supported image.") from error
+    except InterruptedError:
+        raise
+    except OSError as error:
+        raise ArtworkImportError(
+            f"The artwork image could not be decoded: {error}"
+        ) from error
+
+
+def _decode(
+    stream: BinaryIO,
+    checkpoint: Callable[[], None],
+    *,
+    formats: tuple[str, ...] | None = None,
+) -> ArtworkPixels:
+    with Image.open(stream, formats=formats) as opened:
+        _validate_dimensions(*opened.size)
+        checkpoint()
+        oriented = ImageOps.exif_transpose(opened)
+        _validate_dimensions(*oriented.size)
+        checkpoint()
+        rgb = rgb_image(oriented)
+        pixels = ArtworkPixels(rgb.width, rgb.height, rgb.tobytes())
+        checkpoint()
+        return pixels
 
 
 def _validate_dimensions(width: int, height: int) -> None:
@@ -91,10 +120,11 @@ class _Signals(QObject):
 
 
 class _ImportWork(QRunnable):
-    def __init__(self, token: int, source: HostPath) -> None:
+    def __init__(self, token: int, source: HostPath | bytes, source_name: str) -> None:
         super().__init__()
         self.token = token
         self.source = source
+        self.source_name = source_name
         self.cancelled = Event()
         self.signals = _Signals()
         self.setAutoDelete(True)
@@ -105,7 +135,11 @@ class _ImportWork(QRunnable):
                 raise InterruptedError
 
         try:
-            result = import_artwork(self.source, checkpoint=checkpoint)
+            result = (
+                decode_artwork_bytes(self.source, checkpoint=checkpoint)
+                if isinstance(self.source, bytes)
+                else import_artwork(self.source, checkpoint=checkpoint)
+            )
         except InterruptedError:
             self.signals.completed.emit(self.token, None, "", "")
         except (ArtworkImportError, StorageError) as error:
@@ -117,7 +151,7 @@ class _ImportWork(QRunnable):
             self.signals.completed.emit(
                 self.token,
                 result,
-                self.source.path.name,
+                self.source_name,
                 "",
             )
 
@@ -139,11 +173,19 @@ class ArtworkImportController(QObject):
         self.busy = False
 
     def start(self, source: HostPath) -> None:
+        self._start(source, source.path.name)
+
+    def start_bytes(self, payload: bytes, source_name: str) -> None:
+        """Decode downloaded image bytes through the same pipeline as a Host file."""
+
+        self._start(payload, source_name)
+
+    def _start(self, source: HostPath | bytes, source_name: str) -> None:
         if self._closed:
             return
         self.cancel()
         self._token += 1
-        job = _ImportWork(self._token, source)
+        job = _ImportWork(self._token, source, source_name)
         job.signals.completed.connect(
             self._completed,
             Qt.ConnectionType.QueuedConnection,
@@ -192,5 +234,6 @@ class ArtworkImportController(QObject):
 __all__ = [
     "ArtworkImportController",
     "ArtworkImportError",
+    "decode_artwork_bytes",
     "import_artwork",
 ]

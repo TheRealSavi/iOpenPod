@@ -1,6 +1,7 @@
 """Selected artwork is captured by Storage before bounded image decoding."""
 
 import weakref
+from io import BytesIO
 from pathlib import Path
 
 import pytest
@@ -11,6 +12,7 @@ from tests.iOpenPod.app.test_library_write_controller import wait_for
 from iOpenPod.app.artwork_import import (
     ArtworkImportController,
     ArtworkImportError,
+    decode_artwork_bytes,
     import_artwork,
 )
 from iOpenPod.app.media.photo_image import photo_viewing_image
@@ -84,5 +86,31 @@ def test_repeated_artwork_imports_release_completed_jobs(tmp_path: Path) -> None
             )
             wait_for(lambda: not controller.busy)
         wait_for(lambda: all(reference() is None for reference in references))
+    finally:
+        controller.shutdown()
+
+
+def test_downloaded_bytes_decode_with_host_rules_through_the_controller() -> None:
+    buffer = BytesIO()
+    source = Image.new("RGB", (2, 3), (12, 34, 56))
+    exif = Image.Exif()
+    exif[274] = 6
+    source.save(buffer, "JPEG", exif=exif)
+    pixels = decode_artwork_bytes(buffer.getvalue(), checkpoint=lambda: None)
+    assert (pixels.width, pixels.height) == (3, 2)
+    with pytest.raises(ArtworkImportError):
+        decode_artwork_bytes(b"not an image", checkpoint=lambda: None)
+    gif = BytesIO()
+    Image.new("RGB", (2, 2)).save(gif, "GIF")
+    with pytest.raises(ArtworkImportError):
+        decode_artwork_bytes(gif.getvalue(), checkpoint=lambda: None)
+
+    controller = ArtworkImportController()
+    finished = QSignalSpy(controller.finished)
+    try:
+        controller.start_bytes(buffer.getvalue(), "iTunes: Album")
+        wait_for(lambda: not controller.busy)
+        assert finished.count() == 1
+        assert finished.at(0)[1] == "iTunes: Album"
     finally:
         controller.shutdown()
