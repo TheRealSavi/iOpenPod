@@ -831,11 +831,18 @@ class FilesystemSession:
                     validate_staged=validate_source,
                 )
 
-    def validate_transaction(self, plan: StorageTransaction) -> TransactionValidation:
-        """Inspect target preconditions and capacity without writing any files."""
+    def validate_transaction(
+        self, plan: StorageTransaction, *, verify_content: bool = True
+    ) -> TransactionValidation:
+        """Inspect target preconditions and capacity without writing any files.
+
+        Without ``verify_content`` only file identities are compared. That is
+        enough for a review: execution verifies content again before any
+        destructive step (ADR-0303).
+        """
         from storage._transactions import validate
 
-        return validate(self, plan)
+        return validate(self, plan, verify_content=verify_content)
 
     @property
     def supports_host_transaction_recovery(self) -> bool:

@@ -339,9 +339,25 @@ def execute(
         # The PREPARED callback can cancel or expose concurrent edits. Verify
         # recovery copies, inputs, and destinations once after that callback.
         _material(session, path, journal, checkpoint)
-        for write in plan.writes:
-            tx._verify_host_content(write, checkpoint=checkpoint)  # pyright: ignore[reportPrivateUsage]
-        tx._check_preconditions(session, preconditions, activity=activity)  # pyright: ignore[reportPrivateUsage]
+        if any(entry.before is not None for entry in journal.entries):
+            # Originals are reclaimed before any copy, so inputs must verify
+            # first. Without originals nothing is destroyed before a copy, and
+            # each copy hashes its input before replacement (ADR-0303).
+            for write in plan.writes:
+                tx._verify_host_content(write, checkpoint=checkpoint)  # pyright: ignore[reportPrivateUsage]
+        # Each original was just hashed by its recovery copy against the reviewed
+        # fingerprint, so its identity suffices here. Dependencies keep a full
+        # content check unless the caller marked them identity-only (ADR-0303).
+        tx._check_preconditions(  # pyright: ignore[reportPrivateUsage]
+            session,
+            tuple(
+                replace(file, identity_only=True)
+                if index < len(journal.entries)
+                else file
+                for index, file in enumerate(preconditions)
+            ),
+            activity=activity,
+        )
         journal = replace(journal, state=TransactionState.PUBLISHING)
         fingerprint = _persist(session, path, journal, fingerprint)
         started = True
@@ -349,7 +365,12 @@ def execute(
         # Reclaim all reviewed originals so Adds can use space from Removes.
         for index, precondition in enumerate(preconditions[: len(journal.entries)]):
             if precondition.fingerprint is not None:
-                _delete(session, precondition.path, precondition.fingerprint)
+                # The verified Host copy holds these bytes. An identity check
+                # immediately before unlinking protects this deletion (ADR-0303).
+                session._delete_unrecoverably(  # pyright: ignore[reportPrivateUsage]
+                    precondition.path,
+                    expected=tx._identity(precondition.fingerprint),  # pyright: ignore[reportPrivateUsage]
+                )
             if index >= len(plan.writes):
                 notify(
                     TransactionState.PUBLISHING,
@@ -383,6 +404,9 @@ def execute(
             restoring=False,
             activity=activity,
             progress=progress,
+            identity_dependencies=tuple(
+                d for d in plan.dependencies if d.identity_only
+            ),
         )
     except Exception as error:
         if not (directory / "transaction.json").exists():
@@ -401,11 +425,21 @@ def _finish(
     restoring: bool,
     activity: Callable[[TransactionActivity], None] | None,
     progress: Callable[[TransactionProgress], None] | None,
+    identity_dependencies: tuple[FilePrecondition, ...] = (),
 ) -> TransactionResult:
     from storage.transactions import TransactionProgress
 
+    # Identity-only dependencies were hashed by the caller in this session; the
+    # journal still records their content for recovery (ADR-0303).
+    tx._check_preconditions(session, identity_dependencies)  # pyright: ignore[reportPrivateUsage]
+    checked = {d.path: d.fingerprint for d in identity_dependencies}
     dependencies = tuple(
-        FilePrecondition(d.path, tx._expected_content(session, d.path, d.content))  # pyright: ignore[reportPrivateUsage]
+        FilePrecondition(
+            d.path,
+            checked[d.path]
+            if d.path in checked
+            else tx._expected_content(session, d.path, d.content),  # pyright: ignore[reportPrivateUsage]
+        )
         for d in journal.dependencies
     )
     verified: list[FilePrecondition] = []

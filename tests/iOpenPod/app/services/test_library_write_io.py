@@ -1,11 +1,13 @@
 """Bound device reads for ordinary Library preparation, independently of USB speed."""
 
+import os
 import shutil
 from collections import Counter
 from dataclasses import replace
 from os import PathLike
 from pathlib import Path
 from threading import Event
+from typing import Any
 
 import pytest
 from tests.iOpenPod.app.services.test_library_resources import (
@@ -20,6 +22,8 @@ from iOpenPod.app.podcasts.store import HISTORY_PATH
 from iOpenPod.app.tag_normalizer import TagProfile, normalize_tags
 from iPodDB.library import edit_track_metadata
 from storage import DevicePath, FileFingerprint, FilesystemSession
+from storage import session as session_module
+from storage._filesystem import read_and_fingerprint
 
 
 @pytest.mark.parametrize("library_changed", [False, True])
@@ -56,8 +60,8 @@ def test_podcast_state_is_included_before_the_single_review_validation(
             allow_unchanged=True,
         )
         assert review.result.prepared is not None, review.result.issues
-        assert hashes["iPod_Control/iTunes/iTunesDB"] == 2, hashes
-        assert hashes["iPod_Control/Artwork/ArtworkDB"] == 2, hashes
+        assert hashes["iPod_Control/iTunes/iTunesDB"] == 1, hashes
+        assert hashes["iPod_Control/Artwork/ArtworkDB"] == 1, hashes
         saved = device.save(review)
         assert saved.active is not None, saved.issues
         assert (device.root / str(HISTORY_PATH)).is_file()
@@ -212,19 +216,15 @@ def test_preparation_validates_each_resource_once_at_review_boundary(
                 Event(),
             )
         assert review.result.prepared is not None, review.result.issues
-        # Early source rejection and final validation suffice. Rechecking the same
-        # database through both explicit and captured dependency lists adds I/O.
-        assert hashes["iPod_Control/iTunes/iTunesDB"] == 2, hashes
-        assert hashes["iPod_Control/Artwork/ArtworkDB"] == 2, hashes
-        media_reads = (
-            2 if change == "remove" else 1 if change in ("rockbox", "lyrics") else 0
-        )
+        # Early source rejection hashes each database once. The review validation
+        # then compares identities only; execution verifies content (ADR-0303).
+        assert hashes["iPod_Control/iTunes/iTunesDB"] == 1, hashes
+        assert hashes["iPod_Control/Artwork/ArtworkDB"] == 1, hashes
+        media_reads = 1 if change == "remove" else 0
         assert hashes[first.metadata.location] == media_reads, hashes
         assert hashes[second.metadata.location] == 0, hashes
         thumbnails = [path for path in device.original if path.endswith(".ithmb")]
-        assert all(
-            hashes[path] == (1 if change == "cover" else 0) for path in thumbnails
-        ), hashes
+        assert all(hashes[path] == 0 for path in thumbnails), hashes
         device.assert_original()
         saved = device.save(review)
         assert saved.active is not None, saved.issues
@@ -272,5 +272,66 @@ def test_source_changes_still_block_each_publication_boundary(
         for relative, data in device.original.items():
             expected = data + b"external edit" if relative == artifact else data
             assert (device.root / relative).read_bytes() == expected
+    finally:
+        device.coordinator.close()
+
+
+def test_untouched_artwork_shard_is_hashed_once_per_save(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    device = build_device(tmp_path, host_recovery=True)
+    # A shard of an unrelated format: inventoried for allocation, never changed.
+    shard = "iPod_Control/Artwork/F9999_1.ithmb"
+    (device.root / shard).write_bytes(b"\x01" * 4096)
+    device.original[shard] = b"\x01" * 4096
+    reads: Counter[str] = Counter()
+    original = read_and_fingerprint
+
+    def read(path: Path, **options: Any) -> tuple[bytes, FileFingerprint]:
+        reads[path.name] += 1
+        return original(path, **options)
+
+    monkeypatch.setattr(session_module, "read_and_fingerprint", read)
+    try:
+        review = device.prepare(cover_snapshot(device), cover=True)
+        assert review.result.prepared is not None, review.result.issues
+        prepared = device.coordinator._prepared_for_save  # pyright: ignore[reportPrivateUsage]
+        assert prepared is not None and prepared.transaction is not None
+        assert any(
+            str(d.path) == shard and d.identity_only
+            for d in prepared.transaction.dependencies
+        )
+        saved = device.save(review)
+        assert saved.active is not None, saved.issues
+        # Capture hashes it once for the inventory and journal. Review, the
+        # prepublication check, and final verification compare identity only.
+        assert reads["F9999_1.ithmb"] == 1, reads
+        assert (device.root / shard).read_bytes() == device.original[shard]
+    finally:
+        device.coordinator.close()
+
+
+def test_untouched_artwork_shard_identity_change_blocks_the_save(
+    tmp_path: Path,
+) -> None:
+    device = build_device(tmp_path, host_recovery=True)
+    shard = device.root / "iPod_Control/Artwork/F9999_1.ithmb"
+    shard.write_bytes(b"\x01" * 4096)
+    try:
+        review = device.prepare(cover_snapshot(device), cover=True)
+        assert review.result.prepared is not None, review.result.issues
+
+        def progress(event: WriteProgress) -> None:
+            if event.phase == "save.storage.prepared":
+                shard.write_bytes(b"\x02" * 4096)
+                metadata = shard.stat()
+                os.utime(
+                    shard,
+                    ns=(metadata.st_atime_ns, metadata.st_mtime_ns + 2_000_000_000),
+                )
+
+        saved = device.save(review, progress)
+        assert saved.active is None
+        assert shard.read_bytes() == b"\x02" * 4096
     finally:
         device.coordinator.close()

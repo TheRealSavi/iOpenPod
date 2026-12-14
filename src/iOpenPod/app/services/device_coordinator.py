@@ -2759,8 +2759,10 @@ class DeviceCoordinator:
                     library_resources.recheck(active.session, captured.files)
                 else:
                     # Validate the complete plan once, after adding Podcast
-                    # state, instead of rereading the Library files for each part.
-                    active.session.validate_transaction(write)
+                    # state. Capture just hashed these files and execution
+                    # verifies content before any destructive step, so review
+                    # compares identities without rereading them (ADR-0303).
+                    active.session.validate_transaction(write, verify_content=False)
             review = LibraryReview(
                 plan,
                 result,

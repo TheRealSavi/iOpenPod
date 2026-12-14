@@ -761,12 +761,18 @@ def capture(
                     str(entry.path), fingerprint.size, fingerprint.sha256
                 )
                 sources.append(SourceFile(dependency, data))
+                files.append(FilePrecondition(entry.path, fingerprint))
             else:
+                # The inventory and journal need this content hash once. The
+                # save never changes these bytes, so later checks compare only
+                # the file identity (ADR-0303).
                 fingerprint = session.fingerprint(entry.path)
                 dependency = FileDependency(
                     str(entry.path), fingerprint.size, fingerprint.sha256
                 )
-            files.append(FilePrecondition(entry.path, fingerprint))
+                files.append(
+                    FilePrecondition(entry.path, fingerprint, identity_only=True)
+                )
             inventory.append(dependency)
     lyrics, lyric_writes, lyric_issues = _capture_file_tags(
         session,
