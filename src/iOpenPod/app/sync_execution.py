@@ -11,7 +11,7 @@ from enum import StrEnum
 from io import BytesIO
 from pathlib import Path
 from threading import Event, Lock
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 from uuid import uuid4
 
 from whenever import Instant
@@ -160,7 +160,11 @@ logger = logging.getLogger(__name__)
 _FAILURE_LOG_LIMIT = 5
 
 _PHOTO_MEMORY_BUDGET = 2 * 1024 * 1024 * 1024
-_SYNC_BATCH_BYTES = 100 * 1024**3
+_SYNC_BATCH_BYTES = 50 * 1024**3
+# Scanned Host suffixes that may hold a lossy stream the iPod plays unchanged.
+# Raw ADTS .aac is always re-encoded, so it is not listed.
+_LOSSY_COPY_SUFFIXES = frozenset({"mp3", "m4a", "m4b"})
+_MAX_LOSSY_COPY_KBPS = 320
 _PODCAST_PREPARATION_WORKERS = 4
 
 if TYPE_CHECKING:
@@ -293,6 +297,79 @@ class _PodcastArtworkRepair:
     dependency: FileDependency | None = None
 
 
+class _HostStage:
+    """Host preparation of the next batch while the current batch publishes.
+
+    It never opens a Filesystem Session, so Storage keeps its single device
+    writer (ADR-0076). Its progress is held back until the batch attaches, so
+    it cannot interleave with the publishing batch's messages (ADR-0307).
+    """
+
+    def __init__(
+        self,
+        pool: ThreadPoolExecutor,
+        prepare: Callable[
+            [ExitStack, Callable[[WriteProgress], None], Callable[[], None]],
+            tuple[list[_PreparedTrack], list[WriteIssue]],
+        ],
+        cancelled: Event,
+    ) -> None:
+        self._stop = Event()
+        self._lock = Lock()
+        self._target: Callable[[WriteProgress], None] | None = None
+        self._latest: WriteProgress | None = None
+        self._cleanup_error: Exception | None = None
+
+        def checkpoint() -> None:
+            if cancelled.is_set() or self._stop.is_set():
+                raise PreparationCancelledError
+
+        def run() -> tuple[list[_PreparedTrack], list[WriteIssue], ExitStack]:
+            owned = ExitStack()
+            try:
+                prepared, issues = prepare(owned, self._progress, checkpoint)
+            except BaseException:
+                try:
+                    owned.close()
+                except Exception as error:
+                    # Keep the stage's own failure; close() reports this one.
+                    self._cleanup_error = error
+                raise
+            return prepared, issues, owned
+
+        self._future = pool.submit(run)
+
+    def _progress(self, event: WriteProgress) -> None:
+        with self._lock:
+            if self._target is None:
+                self._latest = event
+                return
+            target = self._target
+        target(event)
+
+    def attach(
+        self, progress: Callable[[WriteProgress], None]
+    ) -> tuple[list[_PreparedTrack], list[WriteIssue], ExitStack]:
+        """Show further progress, then wait; the caller owns the returned files."""
+        with self._lock:
+            self._target = progress
+            if self._latest is not None:
+                progress(self._latest)
+        return self._future.result()
+
+    def close(self) -> None:
+        """Stop unfinished work and release whatever the batch did not take."""
+        self._stop.set()
+        try:
+            _, _, owned = self._future.result()
+        except Exception:
+            # A failed or stopped stage released its files, unless that failed.
+            if self._cleanup_error is not None:
+                raise self._cleanup_error from None
+            return
+        owned.close()
+
+
 class SyncExecutor:
     """Keep CPU work on the Host and publish sequentially over the USB 2.0 bus."""
 
@@ -401,7 +478,7 @@ class SyncExecutor:
                         )
                     )
                 checkpoint()
-            batches = _media_batches(request)
+            batches = _sized_media_batches(request)
         except Exception as error:
             return _interrupted_execution(error, issues)
         if len(batches) == 1:
@@ -416,7 +493,7 @@ class SyncExecutor:
         self,
         reviewed: SyncExecutionRequest,
         comparison: SyncPlan,
-        batches: list[tuple[SyncPlanItem, ...]],
+        batches: list[_MediaBatch],
         progress: Callable[[WriteProgress], None],
         cancelled: Event,
         issues: list[WriteIssue],
@@ -425,87 +502,158 @@ class SyncExecutor:
         helper = reviewed.ipod
         completed: list[SyncPlanItem] = []
         partial = False
-        for index, items in enumerate(batches, 1):
+        # At most one later batch prepares on the Host while a batch publishes.
+        ahead: _HostStage | None = None
+
+        def batch_request(index: int) -> SyncExecutionRequest:
             final = index == len(batches)
-            request = replace(
+            return replace(
                 reviewed,
-                plan=replace(reviewed.plan, items=items),
+                plan=replace(reviewed.plan, items=batches[index - 1].items),
                 source=active,
                 ipod=helper,
                 reconcile_playlists=final and reviewed.reconcile_playlists,
                 podcasts=reviewed.podcasts if final else None,
             )
+
+        def release(stage: _HostStage) -> None:
             try:
-                progress(
-                    WriteProgress(
-                        "sync.batch",
-                        source_text(
-                            "Syncing batch {index} of {total}.",
-                            index=str(index),
-                            total=str(len(batches)),
-                        ),
-                        index - 1,
-                        len(batches),
-                        unit="batches",
-                    )
-                )
-                result = self._execute_batch(
-                    request,
-                    comparison,
-                    progress,
-                    cancelled,
-                    issues=[],
-                    reviewed=reviewed,
-                    published=_committed_track_mapping(completed, helper)
-                    if request.reconcile_playlists
-                    else None,
-                    final=final,
-                )
+                stage.close()
             except Exception as error:
-                result = _interrupted_execution(error, [], batched=True)
-            if result.status not in (
-                SyncExecutionStatus.SUCCESS,
-                SyncExecutionStatus.PARTIAL,
-            ):
-                if completed:
-                    issues.append(
-                        WriteIssue(
-                            "sync.batches_committed",
-                            "Earlier Sync batches were saved and verified. Rescan to review the remaining changes.",
-                            severity=IssueSeverity.WARNING,
-                        )
-                    )
-                    if result.status is not SyncExecutionStatus.RECOVERY_REQUIRED:
-                        result = replace(
-                            result,
-                            status=SyncExecutionStatus.PARTIAL,
-                            active=result.active or active,
-                            helper=helper,
-                        )
-                break
-            partial |= result.status is SyncExecutionStatus.PARTIAL
-            if final:
-                if partial:
-                    result = replace(result, status=SyncExecutionStatus.PARTIAL)
-                if completed and result.helper is None and result.active is active:
-                    result = replace(result, helper=helper)
-                break
-            if result.recovery_path or result.helper is None or result.active is None:
                 issues.append(
                     WriteIssue(
-                        "sync.batches_stopped",
-                        "The saved batch needs attention. Rescan before continuing the remaining Sync changes.",
+                        "sync.host_cleanup_pending",
+                        "Temporary Host files prepared for a later batch could not all be removed. "
+                        "Close applications using the reported temporary files before removing them.",
                         severity=IssueSeverity.WARNING,
+                        detail=exception_text(error),
                     )
                 )
-                result = replace(result, status=SyncExecutionStatus.PARTIAL)
-                break
-            active = result.active
-            helper = result.helper
-            completed.extend(result.completed)
-            issues.extend(result.issues)
-        else:
-            raise ValueError("Sync requires at least one batch.")
+
+        with ThreadPoolExecutor(
+            max_workers=1, thread_name_prefix="sync-next-batch"
+        ) as pool:
+
+            def start_next(tools: MediaTools) -> None:
+                nonlocal ahead
+                # Other processes may have used Host space since planning. Keep
+                # ADR-0293's quarter-of-free-space rule for the batch staged second.
+                if staging_free_bytes() < 4 * batches[index].staged_bytes:
+                    logger.info("Sync batch overlap skipped: Host staging is low")
+                    return
+                # Host work reads only Host sources, the device profile and the
+                # Sync Details of its own items, which earlier batches keep.
+                upcoming = batch_request(index + 1)
+                try:
+                    ahead = _HostStage(
+                        pool,
+                        lambda owned, report, check: self._prepare_host_tracks(
+                            upcoming, tools, owned, report, check
+                        ),
+                        cancelled,
+                    )
+                except Exception:
+                    # The batch can still prepare itself later, without overlap.
+                    logger.warning("Sync batch overlap could not start", exc_info=True)
+
+            try:
+                for index, batch in enumerate(batches, 1):
+                    final = index == len(batches)
+                    request = batch_request(index)
+                    # A batch that exceeds its budget must not share staging space.
+                    overlap = not final and batch.fits and batches[index].fits
+                    current, ahead = ahead, None
+                    try:
+                        progress(
+                            WriteProgress(
+                                "sync.batch",
+                                source_text(
+                                    "Syncing batch {index} of {total}.",
+                                    index=str(index),
+                                    total=str(len(batches)),
+                                ),
+                                index - 1,
+                                len(batches),
+                                unit="batches",
+                            )
+                        )
+                        result = self._execute_batch(
+                            request,
+                            comparison,
+                            progress,
+                            cancelled,
+                            issues=[],
+                            reviewed=reviewed,
+                            published=_committed_track_mapping(completed, helper)
+                            if request.reconcile_playlists
+                            else None,
+                            final=final,
+                            ahead=current,
+                            start_next=start_next if overlap else None,
+                        )
+                    except Exception as error:
+                        result = _interrupted_execution(error, [], batched=True)
+                    finally:
+                        if current is not None:
+                            release(current)
+                    if result.status not in (
+                        SyncExecutionStatus.SUCCESS,
+                        SyncExecutionStatus.PARTIAL,
+                    ):
+                        if completed:
+                            issues.append(
+                                WriteIssue(
+                                    "sync.batches_committed",
+                                    "Earlier Sync batches were saved and verified. Rescan to review the remaining changes.",
+                                    severity=IssueSeverity.WARNING,
+                                )
+                            )
+                            if (
+                                result.status
+                                is not SyncExecutionStatus.RECOVERY_REQUIRED
+                            ):
+                                result = replace(
+                                    result,
+                                    status=SyncExecutionStatus.PARTIAL,
+                                    active=result.active or active,
+                                    helper=helper,
+                                )
+                        break
+                    partial |= result.status is SyncExecutionStatus.PARTIAL
+                    if final:
+                        if partial:
+                            result = replace(result, status=SyncExecutionStatus.PARTIAL)
+                        if (
+                            completed
+                            and result.helper is None
+                            and result.active is active
+                        ):
+                            result = replace(result, helper=helper)
+                        break
+                    if (
+                        result.recovery_path
+                        or result.helper is None
+                        or result.active is None
+                    ):
+                        issues.append(
+                            WriteIssue(
+                                "sync.batches_stopped",
+                                "The saved batch needs attention. Rescan before continuing the remaining Sync changes.",
+                                severity=IssueSeverity.WARNING,
+                            )
+                        )
+                        result = replace(result, status=SyncExecutionStatus.PARTIAL)
+                        break
+                    active = result.active
+                    helper = result.helper
+                    completed.extend(result.completed)
+                    issues.extend(result.issues)
+                else:
+                    raise ValueError("Sync requires at least one batch.")
+            finally:
+                # A stopped, failed or cancelled batch releases the next one's files.
+                if ahead is not None:
+                    release(ahead)
         return replace(
             result,
             completed=(*completed, *result.completed),
@@ -523,6 +671,8 @@ class SyncExecutor:
         reviewed: SyncExecutionRequest | None = None,
         published: dict[str, int] | None = None,
         final: bool = True,
+        ahead: _HostStage | None = None,
+        start_next: Callable[[MediaTools], None] | None = None,
     ) -> SyncExecutionResult:
         def checkpoint() -> None:
             if cancelled.is_set():
@@ -656,7 +806,13 @@ class SyncExecutor:
                         )
                     else:
                         prepared, failures = self._prepare_tracks(
-                            request, tools, resources, progress, checkpoint
+                            request,
+                            tools,
+                            resources,
+                            progress,
+                            checkpoint,
+                            ahead=ahead,
+                            start_next=start_next,
                         )
                         issues.extend(failures)
                         if podcast_plan is not None:
@@ -1394,7 +1550,34 @@ class SyncExecutor:
         resources: ExitStack,
         progress: Callable[[WriteProgress], None],
         checkpoint: Callable[[], None],
+        *,
+        ahead: _HostStage | None = None,
+        start_next: Callable[[MediaTools], None] | None = None,
     ) -> tuple[list[_PreparedTrack], list[WriteIssue]]:
+        if ahead is None:
+            prepared, issues = self._prepare_host_tracks(
+                request, tools, resources, progress, checkpoint
+            )
+        else:
+            prepared, issues, owned = ahead.attach(progress)
+            resources.enter_context(owned)
+        # The next batch's Host work may overlap everything that follows,
+        # including this batch's publication (ADR-0307).
+        if start_next is not None:
+            start_next(tools)
+        if not prepared:
+            return prepared, issues
+        return self._allocate_tracks(request, prepared, issues, progress, checkpoint)
+
+    def _prepare_host_tracks(
+        self,
+        request: SyncExecutionRequest,
+        tools: MediaTools,
+        resources: ExitStack,
+        progress: Callable[[WriteProgress], None],
+        checkpoint: Callable[[], None],
+    ) -> tuple[list[_PreparedTrack], list[WriteIssue]]:
+        """Capture, probe, convert and verify on the Host; never touch the iPod."""
         sources = {
             host_path_identity(str(item.path)): item for item in request.host.sources
         }
@@ -1631,8 +1814,16 @@ class SyncExecutor:
                 raise PreparationCancelledError
         order = {item: index for index, item in enumerate(request.plan.items)}
         prepared.sort(key=lambda result: order[result.item])
-        if not prepared:
-            return prepared, issues
+        return prepared, issues
+
+    def _allocate_tracks(
+        self,
+        request: SyncExecutionRequest,
+        prepared: list[_PreparedTrack],
+        issues: list[WriteIssue],
+        progress: Callable[[WriteProgress], None],
+        checkpoint: Callable[[], None],
+    ) -> tuple[list[_PreparedTrack], list[WriteIssue]]:
         allocated: list[_PreparedTrack] = []
         # Reserve destinations serially: CPU workers must not compete for USB
         # metadata reads. Even replaced/removed paths stay reserved until commit.
@@ -2541,14 +2732,50 @@ def _committed_track_mapping(
     return mapping
 
 
-def _media_batches(request: SyncExecutionRequest) -> list[tuple[SyncPlanItem, ...]]:
+class _MediaBatch(NamedTuple):
+    items: tuple[SyncPlanItem, ...]
+    staged_bytes: int
+    fits: bool  # Only batches within their budget overlap a neighbour.
+
+
+def _plain_copy(
+    request: SyncExecutionRequest,
+    item: SyncPlanItem,
+    source: HostMediaSource,
+    track: Track | None,
+) -> bool:
+    """Predict from scan facts that preparation only captures the file unchanged.
+
+    Scan facts do not show the AAC profile: HE-AAC in M4A is re-encoded and can
+    stage about 4-5 times its estimate (ADR-0307).
+    """
+    settings = request.settings
+    rate = 0 if track is None else track.metadata.sample_rate_hz
+    return (
+        track is not None
+        and source.kind is HostMediaFileKind.AUDIO
+        and item.stream_selection is None
+        and source.path.path.suffix.casefold().lstrip(".") in _LOSSY_COPY_SUFFIXES
+        and 0 < track.bitrate_kbps <= _MAX_LOSSY_COPY_KBPS
+        and 0 < rate <= request.source.profile.capabilities.audio.max_sample_rate_hz
+        and (not settings.normalize_44100 or rate == 44100)
+        and not settings.retranscode_lossy
+        and not (
+            settings.smart_spoken_word
+            and track.media_kind in (MediaKind.PODCAST, MediaKind.AUDIOBOOK)
+        )
+        and not request.options.rockbox_metadata
+    )
+
+
+def _sized_media_batches(request: SyncExecutionRequest) -> list[_MediaBatch]:
     """Budget captured inputs and affected originals before admitting codec workers."""
+    whole = [_MediaBatch(request.plan.items, 0, True)]
     if request.plan.change_count <= 1:
-        return [request.plan.items]
+        return whole
     sources = {host_path_identity(str(s.path)): s for s in request.host.sources}
-    durations = {
-        host_path_identity(t.metadata.location): t.length_ms
-        for t in request.host.snapshot.tracks
+    tracks = {
+        host_path_identity(t.metadata.location): t for t in request.host.snapshot.tracks
     }
     caps = request.source.profile.capabilities
     pcm_bps = (
@@ -2577,7 +2804,11 @@ def _media_batches(request: SyncExecutionRequest) -> list[tuple[SyncPlanItem, ..
         if _requires_media_preparation(item) and item.host_path:
             path = host_path_identity(item.host_path)
             source = sources.get(path)
-            if source is not None:
+            track = tracks.get(path)
+            if source is not None and _plain_copy(request, item, source, track):
+                # The private capture is the only staged file of a plain copy.
+                size = source.size_bytes
+            elif source is not None:
                 # Very small compressed inputs can expand considerably. Budget
                 # the device's video ceiling or full decoded PCM for the duration.
                 rate = pcm_bps
@@ -2591,7 +2822,8 @@ def _media_batches(request: SyncExecutionRequest) -> list[tuple[SyncPlanItem, ..
                         caps.video.max_bitrate_kbps
                         + streams * caps.video.max_audio_bitrate_kbps
                     )
-                size = max(source.size_bytes, durations.get(path, 0) * rate // 8000)
+                duration = 0 if track is None else track.length_ms
+                size = max(source.size_bytes, duration * rate // 8000)
         if item.action is SyncPlanAction.UPDATE and (
             item.audio_payload_changed
             or request.options.rockbox_metadata
@@ -2603,26 +2835,27 @@ def _media_batches(request: SyncExecutionRequest) -> list[tuple[SyncPlanItem, ..
         else:
             remaining.append(item)
     if not (removals or writes):
-        return [request.plan.items]
+        return whole
     removals.extend(photo_removals)
     if len(removals) + len(writes) <= 1:
-        return [request.plan.items]
-    # Leave room for simultaneous source captures, expanding encodes, tag rewrites
-    # and verified recovery copies. An individual large Track can run on its own.
-    budget = min(_SYNC_BATCH_BYTES, staging_free_bytes() // 4)
-    batches: list[tuple[SyncPlanItem, ...]] = []
+        return whole
+    # Two batches stage at once (ADR-0307). Each still leaves room for
+    # simultaneous source captures, expanding encodes, tag rewrites and verified
+    # recovery copies. An individual large Track runs alone, without overlap.
+    budget = min(_SYNC_BATCH_BYTES, staging_free_bytes() // 8)
+    batches: list[_MediaBatch] = []
     batch: list[SyncPlanItem] = []
     size = 0
     for item, required in (*removals, *writes):
         if batch and size + required > budget:
-            batches.append(tuple(batch))
+            batches.append(_MediaBatch(tuple(batch), size, size <= budget))
             batch = []
             size = 0
         batch.append(item)
         size += required
     if not batches:
-        return [request.plan.items]
-    batches.append((*batch, *remaining))
+        return whole
+    batches.append(_MediaBatch((*batch, *remaining), size, size <= budget))
     return batches
 
 
