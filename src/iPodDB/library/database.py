@@ -112,7 +112,11 @@ class IPodLibrary:
         return project_classic_mixes(self._document)
 
     def __init__(
-        self, data: bytes, *, device_time: DeviceTimeContext | None = None
+        self,
+        data: bytes,
+        *,
+        device_time: DeviceTimeContext | None = None,
+        document: DatabaseDocument[MhbdHeader] | None = None,
     ) -> None:
         self._source_revision = uuid4().hex
         self._source_itunes = bytes(data)
@@ -120,7 +124,9 @@ class IPodLibrary:
         logical = (
             self._cdb_framing.logical_bytes if self._cdb_framing is not None else data
         )
-        self._document: DatabaseDocument[MhbdHeader] = parse_iTunesDB(logical)
+        self._document: DatabaseDocument[MhbdHeader] = (
+            parse_iTunesDB(logical) if document is None else document
+        )
         self._device_time = (device_time or DeviceTimeContext()).for_database(
             self._document.header.timezone_offset
         )
@@ -203,11 +209,19 @@ class IPodLibrary:
 
     @classmethod
     def parse(
-        cls, data: bytes, *, device_time: DeviceTimeContext | None = None
+        cls,
+        data: bytes,
+        *,
+        device_time: DeviceTimeContext | None = None,
+        document: DatabaseDocument[MhbdHeader] | None = None,
     ) -> IPodLibrary:
-        """Parse iTunesDB bytes and translate records without filesystem access."""
+        """Parse iTunesDB bytes and translate records without filesystem access.
 
-        return cls(data, device_time=device_time)
+        `document` may be the already-parsed (immutable) document of exactly these
+        bytes, which skips the second parse.
+        """
+
+        return cls(data, device_time=device_time, document=document)
 
     @property
     def device_time(self) -> DeviceTimeContext:

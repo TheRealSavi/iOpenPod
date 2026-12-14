@@ -23,6 +23,34 @@ _MAX_BINARY_BYTES = 4 * _MAX_VALUES
 _MAX_ENCODED_CHARS = 4 * ((_MAX_BINARY_BYTES + 1024 + 2) // 3)
 
 
+class FingerprintMemo:
+    """Encoded forms kept for one cache's live records, across its checkpoints.
+
+    A pass is `begin()`, any number of `encode()` calls, then `commit()`: only
+    values encoded in the latest committed pass are retained, so memory is
+    bounded by the live library and freed with the owning cache.
+    """
+
+    def __init__(self) -> None:
+        self._current: dict[str, str] = {}
+        self._next: dict[str, str] = {}
+
+    def begin(self) -> None:
+        self._next = {}
+
+    def encode(self, value: str) -> str:
+        encoded = self._next.get(value)
+        if encoded is None:
+            encoded = self._current.get(value)
+            if encoded is None:
+                encoded = encode_fingerprint(value)
+            self._next[value] = encoded
+        return encoded
+
+    def commit(self) -> None:
+        self._current, self._next = self._next, {}
+
+
 def encode_fingerprint(value: str) -> str:
     """Return a bounded, canonical raw or packed fingerprint, whichever is smaller."""
 

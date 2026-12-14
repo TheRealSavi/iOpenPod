@@ -4074,3 +4074,24 @@ def test_review_playlist_sync_reuses_explicit_comparison(
         assert actual == expected
     finally:
         device.coordinator.close()
+
+
+def test_executor_does_not_retain_the_request_index_after_execute(
+    tmp_path: Path,
+) -> None:
+    device = build_device(tmp_path)
+    try:
+        request = _request(device, _photo_host(tmp_path))
+
+        class _Probe(_Executor):
+            def _execute(self, request, progress, cancelled):  # type: ignore[no-untyped-def]
+                self._prior_syncs(request)
+                assert self._prior_syncs_memo is not None
+                raise RuntimeError("stop")
+
+        executor = _Probe(device.coordinator, transcoder=_AvailableTools())
+        with pytest.raises(RuntimeError):
+            executor.execute(request, lambda _: None, Event())
+        assert executor._prior_syncs_memo is None  # pyright: ignore[reportPrivateUsage]
+    finally:
+        device.coordinator.close()

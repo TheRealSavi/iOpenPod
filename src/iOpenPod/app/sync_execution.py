@@ -164,7 +164,7 @@ _SYNC_BATCH_BYTES = 100 * 1024**3
 _PODCAST_PREPARATION_WORKERS = 4
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Generator
+    from collections.abc import Callable, Generator, Mapping
 
     from iOpenPod.app.host_media_library import HostMediaLibrary, HostMediaSource
     from iOpenPod.app.library_sync_helper import IPodMediaLibrary
@@ -317,8 +317,41 @@ class SyncExecutor:
         )
         if self._workers < 1:
             raise ValueError("Sync needs at least one preparation worker.")
+        self._prior_syncs_lock = Lock()
+        self._prior_syncs_memo: (
+            tuple[SyncExecutionRequest, dict[int, SyncDetails | None]] | None
+        ) = None
+
+    def _prior_syncs(
+        self, request: SyncExecutionRequest
+    ) -> Mapping[int, SyncDetails | None]:
+        """Index iPod sync details once per request (workers call this in parallel).
+
+        The first entry per Track id wins, like the former per-Track linear scan.
+        """
+        with self._prior_syncs_lock:
+            memo = self._prior_syncs_memo
+            if memo is None or memo[0] is not request:
+                index: dict[int, SyncDetails | None] = {}
+                for entry in request.ipod.tracks:
+                    index.setdefault(entry.track_id, entry.sync)
+                memo = self._prior_syncs_memo = (request, index)
+            return memo[1]
 
     def execute(
+        self,
+        request: SyncExecutionRequest,
+        progress: Callable[[WriteProgress], None],
+        cancelled: Event,
+    ) -> SyncExecutionResult:
+        try:
+            return self._execute(request, progress, cancelled)
+        finally:
+            # The per-request index must not keep the request alive afterwards.
+            with self._prior_syncs_lock:
+                self._prior_syncs_memo = None
+
+    def _execute(
         self,
         request: SyncExecutionRequest,
         progress: Callable[[WriteProgress], None],
@@ -1126,16 +1159,17 @@ class SyncExecutor:
                         or association_changes
                         or retained_updates
                     ):
+                        cover_lookup = _PendingCoverLookup(request)
                         synced_tracks = (
                             *retained_updates,
                             *(
-                                _pending_cover_provenance(request, item)
+                                _pending_cover_provenance(cover_lookup, item)
                                 if artwork_deferred
                                 else item.provenance
                                 for item in prepared
                             ),
                             *(
-                                _pending_cover_provenance(request, item)
+                                _pending_cover_provenance(cover_lookup, item)
                                 if artwork_deferred
                                 else item.provenance
                                 for item in metadata_updates
@@ -2229,13 +2263,10 @@ class SyncExecutor:
                     "The Host file changed since its scan. Rescan before retrying."
                 )
             song = _song(request, track, result)
-            prior_sync = next(
-                (
-                    entry.sync
-                    for entry in request.ipod.tracks
-                    if entry.track_id == item.ipod_id
-                ),
-                None,
+            prior_sync = (
+                None
+                if item.ipod_id is None
+                else self._prior_syncs(request).get(item.ipod_id)
             )
             provenance = SyncedTrack(
                 DevicePath(song.track.metadata.location),
@@ -3904,36 +3935,48 @@ def _capture_artwork(
     return tuple(issues)
 
 
+class _PendingCoverLookup:
+    """One-pass indexes of a request, built on first use for deferred covers."""
+
+    def __init__(self, request: SyncExecutionRequest) -> None:
+        self._request = request
+        self._indexes: (
+            tuple[frozenset[str], dict[str, Track], dict[int, SyncDetails | None]]
+            | None
+        ) = None
+
+    def indexes(
+        self,
+    ) -> tuple[frozenset[str], dict[str, Track], dict[int, SyncDetails | None]]:
+        if self._indexes is None:
+            request = self._request
+            videos = frozenset(
+                host_path_identity(str(source.path))
+                for source in request.host.sources
+                if source.kind is HostMediaFileKind.VIDEO
+            )
+            hosts: dict[str, Track] = {}
+            for item in request.host.snapshot.tracks:
+                hosts.setdefault(host_path_identity(item.metadata.location), item)
+            priors: dict[int, SyncDetails | None] = {}
+            for entry in request.ipod.tracks:
+                priors.setdefault(entry.track_id, entry.sync)
+            self._indexes = (videos, hosts, priors)
+        return self._indexes
+
+
 def _pending_cover_provenance(
-    request: SyncExecutionRequest, track: _PreparedTrack | _PreparedMetadataUpdate
+    lookup: _PendingCoverLookup, track: _PreparedTrack | _PreparedMetadataUpdate
 ) -> SyncedTrack:
     """Retain a removed Host cover baseline if its replacement frame was deferred."""
     pending = pending_cover_provenance(track.provenance)
     if pending.sync is None:
         return pending
     identity = host_path_identity(track.item.host_path or "")
-    video = any(
-        source.kind is HostMediaFileKind.VIDEO
-        and host_path_identity(str(source.path)) == identity
-        for source in request.host.sources
-    )
-    host = next(
-        (
-            item
-            for item in request.host.snapshot.tracks
-            if host_path_identity(item.metadata.location) == identity
-        ),
-        None,
-    )
-    if video and host is not None and not host.artwork_id:
-        prior = next(
-            (
-                item.sync
-                for item in request.ipod.tracks
-                if item.track_id == track.item.ipod_id
-            ),
-            None,
-        )
+    videos, hosts, priors = lookup.indexes()
+    host = hosts.get(identity)
+    if identity in videos and host is not None and not host.artwork_id:
+        prior = None if track.item.ipod_id is None else priors.get(track.item.ipod_id)
         return replace(
             pending,
             sync=replace(

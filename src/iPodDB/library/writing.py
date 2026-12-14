@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from iPodDB.iTunesDB.shared.chunk_defs.mhbd import MhbdHeader
     from iPodDB.library.artwork import ArtworkPixels, CoverFormat
     from iPodDB.library.file_content import ContentBuffer, FileContentData
     from iPodDB.library.genius import GeniusUpdate
@@ -17,6 +18,7 @@ if TYPE_CHECKING:
     from iPodDB.library.signing import Hash72Material
     from iPodDB.library.sqlite import SQLiteDatabaseSet, SQLiteSource
     from iPodDB.library.video import VideoPlaybackMetadata
+    from iPodDB.shared.chunk import DatabaseDocument
 
 
 class IssueSeverity(StrEnum):
@@ -439,6 +441,11 @@ class PreparedLibrary:
     sqlite: SQLiteDatabaseSet | None = field(default=None, kw_only=True)
     # Classic root Extras.itdb, prepared with its matching MHIT identities.
     genius: bytes | None = field(default=None, kw_only=True)
+    # The immutable parse of `itunes` made while verifying it, so the Active iPod
+    # source need not parse the same bytes again. Not part of the prepared value.
+    itunes_document: DatabaseDocument[MhbdHeader] | None = field(
+        default=None, kw_only=True, compare=False, repr=False
+    )
 
 
 @dataclass(frozen=True, slots=True)

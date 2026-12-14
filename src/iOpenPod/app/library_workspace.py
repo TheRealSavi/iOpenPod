@@ -496,6 +496,9 @@ class LibraryWorkspace(QObject):
         media = dict(self._media_sources)
         assets = dict(self._artwork_assets)
         paths = {t.metadata.location.casefold() for t in tracks.values()}
+        # Running minima: ids handed out below stay unique and descending.
+        next_identity = min((0, *tracks)) - 1
+        next_cover = min((0, *(t.artwork_id for t in tracks.values()), *assets)) - 1
         for song in songs:
             path = song.track.metadata.location.casefold()
             if not path or path in paths:
@@ -510,12 +513,12 @@ class LibraryWorkspace(QObject):
                     "Imported Track facts do not match the captured media."
                 )
             paths.add(path)
-            identity = min((0, *tracks)) - 1
+            identity = next_identity
+            next_identity -= 1
             cover_id = 0
             if song.artwork is not None:
-                cover_id = (
-                    min((0, *(t.artwork_id for t in tracks.values()), *assets)) - 1
-                )
+                cover_id = next_cover
+                next_cover -= 1
                 assets[cover_id] = ArtworkAsset(cover_id, song.artwork)
             tracks[identity] = replace(
                 enforce_track_playback_policy(song.track),

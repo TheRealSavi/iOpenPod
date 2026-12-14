@@ -572,3 +572,25 @@ def _chapter_mhod() -> ParsedChunk[MhodHeader]:
             other_atoms=(),
         ),
     )
+
+
+def test_parse_with_supplied_document_matches_a_fresh_parse(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from iPodDB.iTunesDB.parser import parse_iTunesDB as parser
+    from iPodDB.library import database
+
+    data = _itunes_bytes(MhitHeader(track_id=1), MhitHeader(track_id=2))
+    fresh = IPodLibrary.parse(data)
+    parses = 0
+    real_parse = parser.parse_iTunesDB
+
+    def counting(logical: bytes) -> object:
+        nonlocal parses
+        parses += 1
+        return real_parse(logical)
+
+    monkeypatch.setattr(database, "parse_iTunesDB", counting)
+    reused = IPodLibrary.parse(data, document=fresh._document)  # pyright: ignore[reportPrivateUsage]
+    assert parses == 0
+    assert reused.snapshot == fresh.snapshot

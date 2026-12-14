@@ -7,7 +7,11 @@ import zlib
 
 import pytest
 
-from iOpenPod.app.media.fingerprint_codec import decode_fingerprint, encode_fingerprint
+from iOpenPod.app.media.fingerprint_codec import (
+    FingerprintMemo,
+    decode_fingerprint,
+    encode_fingerprint,
+)
 
 
 def test_long_fingerprint_is_compact_and_preserves_every_unsigned_value() -> None:
@@ -72,3 +76,35 @@ def test_packed_input_is_bounded_before_decoding() -> None:
 def test_fingerprint_value_count_is_bounded() -> None:
     with pytest.raises(ValueError):
         encode_fingerprint(",".join("0" for _ in range(250_001)))
+
+
+def test_memo_encodes_each_fingerprint_once_across_checkpoints_and_drops_stale(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    random_source = random.Random(11)
+    raws = [
+        ",".join(str(random_source.getrandbits(32)) for _ in range(200))
+        for _ in range(5)
+    ]
+    compressions = 0
+    real_compress = zlib.compress
+
+    def counting(data: bytes, level: int = -1) -> bytes:
+        nonlocal compressions
+        compressions += 1
+        return real_compress(data, level)
+
+    monkeypatch.setattr(zlib, "compress", counting)
+    memo = FingerprintMemo()
+    passes: list[list[str]] = []
+    for _ in range(2):  # two checkpoints over the same records
+        memo.begin()
+        passes.append([memo.encode(raw) for raw in raws])
+        memo.commit()
+    assert compressions == len(raws)
+    assert passes[0] == passes[1] == [encode_fingerprint(raw) for raw in raws[:5]]
+    # A pass over fewer records releases the rest.
+    memo.begin()
+    memo.encode(raws[0])
+    memo.commit()
+    assert list(memo._current) == [raws[0]]  # pyright: ignore[reportPrivateUsage]
