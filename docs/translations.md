@@ -23,6 +23,20 @@ for Playlist, `portada` for Track artwork, and `copia de seguridad` for Backup
 Snapshot. Use `copia de protección` for the safety snapshot created before a restore.
 Keep product names, file paths, identifiers, and user-supplied metadata intact.
 
+Ukrainian (`uk`) ships as a complete source catalog and a compiled catalog. Select
+**Українська** in **Settings → Appearance → Language**; system-default Ukrainian and
+`uk_UA` load the same catalog.
+
+The Ukrainian copy follows Apple's Ukrainian UI conventions: a professional, simple,
+friendly tone; infinitive verbs for buttons and menu items (`Скасувати`, `Зберегти`);
+the polite imperative with lowercase `ви` in instructions; «» quotes and the ’
+apostrophe. Keep `комп’ютер` for Host, `медіатека` for Library, `трек` for Track,
+`плейлист` for Playlist, `обкладинка` for Track artwork, `синхронізація` for Sync,
+`резервна копія` for Backup Snapshot, and `мелодія` for an alarm Tone. Use
+`страхувальна копія` for the safety snapshot created before a restore, `Параметри` for
+Settings, and `Вийняти` for Eject. Plural messages need three forms: one (1, 21),
+few (2–4, 22–24), and many (0, 5–20).
+
 ## Update a language
 
 From the repository root, use the locked environment:
