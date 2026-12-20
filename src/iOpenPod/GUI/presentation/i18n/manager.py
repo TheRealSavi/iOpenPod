@@ -18,6 +18,13 @@ from iOpenPod.app.core.settings.service import SettingsService
 
 SYSTEM_LANGUAGE = "system"
 ENGLISH_LANGUAGE = "en"
+SIMPLIFIED_CHINESE_LANGUAGE = "zh_CN"
+TRADITIONAL_CHINESE_LANGUAGE = "zh_TW"
+
+_NATIVE_LANGUAGE_OVERRIDES = {
+    SIMPLIFIED_CHINESE_LANGUAGE: "简体中文",
+    TRADITIONAL_CHINESE_LANGUAGE: "繁體中文",
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -94,10 +101,10 @@ class I18nManager(QObject):
         QLocale.setDefault(locale)
 
         application_translator = QTranslator(self)
-        if application_translator.load(
+        if _load_catalog(
+            application_translator,
             locale,
             "iopenpod",
-            "_",
             str(self._translations_path),
         ):
             self._application.installTranslator(application_translator)
@@ -107,7 +114,7 @@ class I18nManager(QObject):
 
         qt_translator = QTranslator(self)
         qt_translations = QLibraryInfo.path(QLibraryInfo.LibraryPath.TranslationsPath)
-        if qt_translator.load(locale, "qtbase", "_", qt_translations):
+        if _load_catalog(qt_translator, locale, "qtbase", qt_translations):
             self._application.installTranslator(qt_translator)
             self._qt_translator = qt_translator
         else:
@@ -135,7 +142,38 @@ class I18nManager(QObject):
             self.apply()
 
 
+def _chinese_fallback_locale(locale: QLocale) -> QLocale | None:
+    if locale.language() is not QLocale.Language.Chinese:
+        return None
+    target_tag = (
+        TRADITIONAL_CHINESE_LANGUAGE
+        if locale.script() is QLocale.Script.TraditionalHanScript
+        else SIMPLIFIED_CHINESE_LANGUAGE
+    )
+    fallback = QLocale(target_tag)
+    if locale.name() == fallback.name():
+        return None
+    return fallback
+
+
+def _load_catalog(
+    translator: QTranslator,
+    locale: QLocale,
+    filename: str,
+    directory: str,
+) -> bool:
+    if translator.load(locale, filename, "_", directory):
+        return True
+    fallback = _chinese_fallback_locale(locale)
+    if fallback is not None:
+        return translator.load(fallback, filename, "_", directory)
+    return False
+
+
 def _native_language_name(language_tag: str) -> str:
+    override = _NATIVE_LANGUAGE_OVERRIDES.get(language_tag)
+    if override is not None:
+        return override
     locale = QLocale(language_tag)
     language = locale.nativeLanguageName().strip()
     territory = locale.nativeTerritoryName().strip()
