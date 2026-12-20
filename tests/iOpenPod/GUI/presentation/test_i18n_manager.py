@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from PySide6.QtCore import QLocale, QObject
+from PySide6.QtCore import QLocale, QObject, QTranslator
 from PySide6.QtWidgets import QApplication
 from pytest import MonkeyPatch
 
@@ -89,3 +89,52 @@ def test_translation_catalog_names_follow_qtranslator_locale_lookup(
         assert loads == [("iopenpod", "_"), ("qtbase", "_")]
     finally:
         manager.close()
+
+
+def test_chinese_language_labels_and_script_fallback(
+    tmp_path: Path,
+    monkeypatch: MonkeyPatch,
+) -> None:
+    original_locale = QLocale()
+    (tmp_path / "iopenpod_zh_CN.qm").write_bytes(b"")
+    (tmp_path / "iopenpod_zh_TW.qm").write_bytes(b"")
+
+    attempts: list[tuple[str, str]] = []
+
+    class RecordingTranslator(QTranslator):
+        def load(  # type: ignore[override]
+            self,
+            locale: QLocale,
+            filename: str,
+            _prefix: str,
+            _directory: str,
+        ) -> bool:
+            attempts.append((filename, locale.name()))
+            return locale.name() in {"zh_CN", "zh_TW"}
+
+    monkeypatch.setattr(i18n_module, "QTranslator", RecordingTranslator)
+    settings = SettingsService(GlobalSettingsStore(), DeviceSettingsStore())
+    manager = I18nManager(APPLICATION, settings, tmp_path)
+
+    try:
+        options = {
+            option.language_tag: option.label
+            for option in manager.available_languages()
+        }
+        assert options["zh_CN"] == "简体中文"
+        assert options["zh_TW"] == "繁體中文"
+
+        attempts.clear()
+        manager.set_language("zh_SG")
+        assert ("iopenpod", "zh_SG") in attempts
+        assert ("iopenpod", "zh_CN") in attempts
+        assert ("qtbase", "zh_CN") in attempts
+
+        attempts.clear()
+        manager.set_language("zh_HK")
+        assert ("iopenpod", "zh_HK") in attempts
+        assert ("iopenpod", "zh_TW") in attempts
+        assert ("qtbase", "zh_TW") in attempts
+    finally:
+        manager.close()
+        QLocale.setDefault(original_locale)
