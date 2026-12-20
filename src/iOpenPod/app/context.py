@@ -32,6 +32,7 @@ from iOpenPod.app.library_sync_helper import IPodMediaScanner
 from iOpenPod.app.library_workspace import LibraryWorkspace
 from iOpenPod.app.library_write_controller import LibraryWriteController
 from iOpenPod.app.lyrics_controller import LyricsController
+from iOpenPod.app.media.conversion_cache import MediaConversionCache
 from iOpenPod.app.media_stream_preferences import MediaStreamPreferences
 from iOpenPod.app.models.album_list_model import AlbumListModel
 from iOpenPod.app.models.collection_list_model import (
@@ -44,6 +45,7 @@ from iOpenPod.app.photo_controller import PhotoController
 from iOpenPod.app.playback.qt_backend import QtPlaybackBackend
 from iOpenPod.app.playback.video_output import PlaybackVideoOutput
 from iOpenPod.app.playback_controller import PlaybackController
+from iOpenPod.app.plugins import MediaPluginRegistry, create_default_plugin_registry
 from iOpenPod.app.podcasts.artwork_controller import PodcastArtworkController
 from iOpenPod.app.podcasts.controller import PodcastController
 from iOpenPod.app.podcasts.feed_client import (
@@ -120,6 +122,10 @@ class AppContext:
     theme_manager: ThemeManager
     i18n_manager: I18nManager
     find_media_tool: MediaToolFinder
+    media_plugins: MediaPluginRegistry = field(
+        default_factory=create_default_plugin_registry
+    )
+    conversion_cache: MediaConversionCache | None = None
     stream_preferences: MediaStreamPreferences = field(
         default_factory=MediaStreamPreferences
     )
@@ -258,12 +264,23 @@ class AppContext:
             settings,
             application,
         )
+        media_plugins = create_default_plugin_registry()
+        conversion_cache = MediaConversionCache(
+            storage.host_cache_file(
+                "iOpenPod",
+                "media-conversion-cache-v1",
+            ).path
+        )
         cache_file = storage.host_cache_file(
             "iOpenPod",
             "host-media-library-v7.json",
         )
         host_media_controller = HostMediaScanController(
-            HostMediaScanner(cache_file, find_tool=media_tools.find),
+            HostMediaScanner(
+                cache_file,
+                find_tool=media_tools.find,
+                plugins=media_plugins,
+            ),
             application,
         )
         ipod_media_controller = IPodMediaScanController(
@@ -360,6 +377,8 @@ class AppContext:
             music_video_model=music_video_model,
             settings=settings,
             find_media_tool=media_tools.find,
+            media_plugins=media_plugins,
+            conversion_cache=conversion_cache,
             theme_manager=theme_manager,
             i18n_manager=i18n_manager,
             bootloader_controller=bootloader,

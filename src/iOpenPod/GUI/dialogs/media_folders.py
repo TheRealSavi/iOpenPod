@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -28,6 +29,11 @@ from iOpenPod.app.host_media_folders import (
     load_host_media_folders,
     same_host_media_folder,
     save_host_media_folders,
+)
+from iOpenPod.app.plugins import (
+    MediaImporterPlugin,
+    MediaPluginRegistry,
+    create_default_plugin_registry,
 )
 from iOpenPod.GUI.presentation.theme.tokens import LAYOUT
 from iOpenPod.GUI.widgets.themed_buttons import (
@@ -267,6 +273,8 @@ class MediaFoldersDialog(QDialog):
         self,
         settings: SettingsService,
         parent: QWidget | None = None,
+        *,
+        plugins: MediaPluginRegistry | None = None,
     ) -> None:
         super().__init__(parent)
         self.setObjectName("mediaFoldersDialog")
@@ -274,7 +282,11 @@ class MediaFoldersDialog(QDialog):
         self.resize(680, 560)
         self.setMinimumSize(560, 460)
         self._settings = settings
+        self._plugins = (
+            plugins if plugins is not None else create_default_plugin_registry()
+        )
         self._rows: list[_MediaFolderRow] = []
+        self._plugin_buttons: list[tuple[MediaImporterPlugin, ActionButton]] = []
 
         self._title = QLabel(self)
         self._title.setObjectName("dialogTitle")
@@ -294,6 +306,12 @@ class MediaFoldersDialog(QDialog):
         actions.setSpacing(LAYOUT.space_xs)
         actions.addWidget(self._summary, 1)
         actions.addWidget(self._clear)
+        for plugin in self._plugins.plugins:
+            button = ActionButton(parent=self, kind=ActionButtonKind.SECONDARY)
+            button.setObjectName(f"importPluginFolder_{plugin.plugin_id}")
+            button.clicked.connect(partial(self._import_plugin_folder, plugin))
+            actions.addWidget(button)
+            self._plugin_buttons.append((plugin, button))
         actions.addWidget(self._add)
 
         self._folder_list = QFrame(self)
@@ -395,6 +413,8 @@ class MediaFoldersDialog(QDialog):
         )
         self._add.setText(self.tr("Add Folder…"))
         self._clear.setText(self.tr("Clear"))
+        for plugin, button in self._plugin_buttons:
+            button.setText(self.tr("Import %1…").replace("%1", plugin.display_name))
         self._empty.setText(
             self.tr("No media folders selected. Add a folder to get started.")
         )
@@ -416,6 +436,24 @@ class MediaFoldersDialog(QDialog):
         selected = QFileDialog.getExistingDirectory(
             self,
             self.tr("Add Media Folder"),
+            os.fspath(start),
+            QFileDialog.Option.ShowDirsOnly,
+        )
+        if selected:
+            self.add_folder(selected)
+
+    def _import_plugin_folder(self, plugin: MediaImporterPlugin) -> None:
+        detected = plugin.detect_default_folders()
+        added_any = False
+        for candidate in detected:
+            if self.add_folder(Path(os.fspath(candidate.path))):
+                added_any = True
+        if added_any:
+            return
+        start = Path(os.fspath(detected[0].path)) if detected else Path.home()
+        selected = QFileDialog.getExistingDirectory(
+            self,
+            self.tr("Import %1 Folder").replace("%1", plugin.display_name),
             os.fspath(start),
             QFileDialog.Option.ShowDirsOnly,
         )

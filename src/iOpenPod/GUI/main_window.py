@@ -33,6 +33,7 @@ from iOpenPod.app.context import AppContext
 from iOpenPod.app.core.settings.definitions import (
     BACK_SYNC_RATINGS,
     NAVIGATION_STYLE,
+    NETEASE_ONLINE_ENRICHMENT,
     PLAYER_AUTO_MINIMIZE,
     PLAYER_POSITION,
     RATING_CONFLICT_POLICY,
@@ -261,6 +262,11 @@ class MainWindow(QMainWindow):
                 scrobbler=scrobbler,
                 podcast_access=context.podcast_controller.access,
                 find_tool=context.find_media_tool,
+                plugins=context.media_plugins,
+                conversion_cache=context.conversion_cache,
+                online_enrichment=lambda: context.settings.get_global(
+                    NETEASE_ONLINE_ENRICHMENT
+                ),
             ),
             context.library_workspace,
             context.device_controller,
@@ -1913,6 +1919,7 @@ class MainWindow(QMainWindow):
             self._pages,
             scrobbling=self._scrobbling,
             preferences=context.preferences_controller,
+            conversion_cache=context.conversion_cache,
         )
         page.phaseAnalysisSetupRequested.connect(self._phase_runtime_dialog.open)
         page.mediaToolsRequested.connect(self._open_media_tools)
@@ -2081,7 +2088,11 @@ class MainWindow(QMainWindow):
             self._sync_workspace.show_execution()
             self._sync_workspace.execution.show_result(self._sync_controller.result)
             return
-        dialog = MediaFoldersDialog(self._context.settings, self)
+        dialog = MediaFoldersDialog(
+            self._context.settings,
+            self,
+            plugins=self._context.media_plugins,
+        )
         try:
             if dialog.exec() != QDialog.DialogCode.Accepted:
                 return

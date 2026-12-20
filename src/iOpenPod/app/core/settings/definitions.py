@@ -142,10 +142,22 @@ FPCALC_PATH = SettingDefinition[str](
     default="",
     validator=_optional_tool_path,
 )
+NCMDUMP_PATH = SettingDefinition[str](
+    key="media-tools/ncmdump-path",
+    value_type=str,
+    default="",
+    validator=_optional_tool_path,
+)
+NETEASE_ONLINE_ENRICHMENT = SettingDefinition[bool](
+    key="media-tools/netease-online-enrichment",
+    value_type=bool,
+    default=False,
+)
 MEDIA_TOOL_PATHS = (
     ("ffmpeg", FFMPEG_PATH),
     ("ffprobe", FFPROBE_PATH),
     ("fpcalc", FPCALC_PATH),
+    ("ncmdump", NCMDUMP_PATH),
 )
 
 

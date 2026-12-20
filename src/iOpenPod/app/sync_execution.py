@@ -169,8 +169,10 @@ if TYPE_CHECKING:
     from iOpenPod.app.host_media_library import HostMediaLibrary, HostMediaSource
     from iOpenPod.app.library_sync_helper import IPodMediaLibrary
     from iOpenPod.app.library_write import LibraryReview
+    from iOpenPod.app.media.conversion_cache import MediaConversionCache
     from iOpenPod.app.media.transcoding import PreparedTranscode
     from iOpenPod.app.models.device import ActiveIPod
+    from iOpenPod.app.plugins import MediaPluginRegistry
     from iOpenPod.app.podcasts.models import PodcastEpisode
     from iOpenPod.app.podcasts.sync import (
         PodcastEpisodeAddition,
@@ -305,12 +307,23 @@ class SyncExecutor:
         scrobbler: ScrobbleService | None = None,
         podcast_access: PodcastAccess | None = None,
         find_tool: MediaToolFinder | None = None,
+        plugins: MediaPluginRegistry | None = None,
+        conversion_cache: MediaConversionCache | None = None,
+        online_enrichment: Callable[[], bool] | bool = False,
     ) -> None:
         self._coordinator = coordinator
         self._scrobbler = scrobbler
         self._podcast_access = podcast_access or PodcastAccess()
         self._find_tool = find_tool
-        self._transcoder = transcoder or MediaTranscoder(find_tool=find_tool)
+        self._plugins = plugins
+        self._conversion_cache = conversion_cache
+        self._online_enrichment = online_enrichment
+        self._transcoder = transcoder or MediaTranscoder(
+            find_tool=find_tool,
+            plugins=plugins,
+            conversion_cache=conversion_cache,
+            online_enrichment=online_enrichment,
+        )
         self._default_transcoder = transcoder is None
         self._workers = (
             max(1, min(16, available_compute_threads())) if workers is None else workers
@@ -612,6 +625,9 @@ class SyncExecutor:
             if self._default_transcoder:
                 self._transcoder = MediaTranscoder(
                     find_tool=self._find_tool,
+                    plugins=self._plugins,
+                    conversion_cache=self._conversion_cache,
+                    online_enrichment=self._online_enrichment,
                     threads_per_job=max(
                         1,
                         available_compute_threads()

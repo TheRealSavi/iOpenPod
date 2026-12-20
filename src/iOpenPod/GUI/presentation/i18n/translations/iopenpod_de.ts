@@ -5489,6 +5489,14 @@ Der Kalender ist schreibgeschützt, da die Unterstützung für die Bearbeitung m
             <numerusform>%n Ordner ausgewählt</numerusform>
         </translation>
     </message>
+    <message>
+        <source>Import %1…</source>
+        <translation>%1 importieren…</translation>
+    </message>
+    <message>
+        <source>Import %1 Folder</source>
+        <translation>%1-Ordner importieren</translation>
+    </message>
 </context>
 <context>
     <name>MediaStreamsDialog</name>
@@ -5749,6 +5757,38 @@ Der Kalender ist schreibgeschützt, da die Unterstützung für die Bearbeitung m
     <message>
         <source>Available</source>
         <translation>Verfügbar</translation>
+    </message>
+    <message>
+        <source>%1 cached file (%2)</source>
+        <translation>%1 zwischengespeicherte Datei (%2)</translation>
+    </message>
+    <message>
+        <source>%1 cached files (%2)</source>
+        <translation>%1 zwischengespeicherte Dateien (%2)</translation>
+    </message>
+    <message>
+        <source>Converted plugin and transcoded files are reused on future syncs.</source>
+        <translation>Konvertierte Plugin- und transkodierte Dateien werden bei zukünftigen Synchronisierungen wiederverwendet.</translation>
+    </message>
+    <message>
+        <source>Conversion Cache</source>
+        <translation>Konvertierungs-Cache</translation>
+    </message>
+    <message>
+        <source>Clear Cache</source>
+        <translation>Cache leeren</translation>
+    </message>
+    <message>
+        <source>Not installed (optional)</source>
+        <translation>Nicht installiert (optional)</translation>
+    </message>
+    <message>
+        <source>Online Metadata Enrichment</source>
+        <translation>Online-Metadaten-Ergänzung</translation>
+    </message>
+    <message>
+        <source>During Sync, fetch missing cover art, lyrics, release year, and track/disc tags for NetEase (.ncm) files. Offline or network failures never block Sync.</source>
+        <translation>Lädt beim Synchronisieren fehlende Coverbilder, Liedtexte, Erscheinungsjahre sowie Titel- und CD-Tags für NetEase-Dateien (.ncm). Offline-Zustände oder Netzwerkfehler blockieren die Synchronisierung nicht.</translation>
     </message>
 </context>
 <context>
@@ -17687,6 +17727,10 @@ Verifizierte Firmware für Updater-Familie {family}: {firmware}.</translation>
     <message>
         <source>items</source>
         <translation>Einträge</translation>
+    </message>
+    <message>
+        <source>Reusing cached converted media</source>
+        <translation>Zwischengespeicherte konvertierte Medien werden wiederverwendet</translation>
     </message>
 </context>
 <context>

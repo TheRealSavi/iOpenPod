@@ -5489,6 +5489,14 @@ El calendario es de solo lectura porque no se ha podido confirmar la compatibili
             <numerusform>%n carpetas seleccionadas</numerusform>
         </translation>
     </message>
+    <message>
+        <source>Import %1…</source>
+        <translation>Importar %1…</translation>
+    </message>
+    <message>
+        <source>Import %1 Folder</source>
+        <translation>Importar carpeta de %1</translation>
+    </message>
 </context>
 <context>
     <name>MediaStreamsDialog</name>
@@ -5749,6 +5757,38 @@ El calendario es de solo lectura porque no se ha podido confirmar la compatibili
     <message>
         <source>Available</source>
         <translation>Disponible</translation>
+    </message>
+    <message>
+        <source>%1 cached file (%2)</source>
+        <translation>%1 archivo en caché (%2)</translation>
+    </message>
+    <message>
+        <source>%1 cached files (%2)</source>
+        <translation>%1 archivos en caché (%2)</translation>
+    </message>
+    <message>
+        <source>Converted plugin and transcoded files are reused on future syncs.</source>
+        <translation>Los archivos convertidos por complementos y transcodificados se reutilizan en futuras sincronizaciones.</translation>
+    </message>
+    <message>
+        <source>Conversion Cache</source>
+        <translation>Caché de conversión</translation>
+    </message>
+    <message>
+        <source>Clear Cache</source>
+        <translation>Vaciar caché</translation>
+    </message>
+    <message>
+        <source>Not installed (optional)</source>
+        <translation>No instalado (opcional)</translation>
+    </message>
+    <message>
+        <source>Online Metadata Enrichment</source>
+        <translation>Enriquecimiento de metadatos en línea</translation>
+    </message>
+    <message>
+        <source>During Sync, fetch missing cover art, lyrics, release year, and track/disc tags for NetEase (.ncm) files. Offline or network failures never block Sync.</source>
+        <translation>Durante la sincronización, obtiene portadas, letras, año de lanzamiento y etiquetas de pista o disco faltantes para archivos de NetEase (.ncm). Los fallos de red o sin conexión nunca bloquean la sincronización.</translation>
     </message>
 </context>
 <context>
@@ -17687,6 +17727,10 @@ Firmware verificado para la familia de actualización {family}: {firmware}.</tra
     <message>
         <source>items</source>
         <translation>elementos</translation>
+    </message>
+    <message>
+        <source>Reusing cached converted media</source>
+        <translation>Reutilizando archivos multimedia convertidos en caché</translation>
     </message>
 </context>
 <context>

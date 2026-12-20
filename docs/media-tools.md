@@ -84,6 +84,26 @@ loading incompatible application libraries, which can otherwise cause startup
 errors such as `undefined symbol: mpg123_open_handle64`. The same child environment
 is used for version checks, file inspection, and media processing.
 
+## Optional ncmdump (NetEase Cloud Music) and conversion cache
+
+`ncmdump` is an optional external CLI tool used by the NetEase Cloud Music
+plugin to decrypt `.ncm` files during Sync. Scanning a NetEase Cloud Music
+download folder reads `.ncm` track metadata and embedded cover art natively
+without invoking `ncmdump`. Because `ncmdump` is optional, its absence does not
+block startup or show **Set Up Media Tools**; **Settings > Media Tools** reports
+**Not installed (optional)** until `ncmdump` is available on PATH or configured
+via its **Path Override**.
+
+Final iPod-ready files produced by plugin decryption or FFmpeg transcoding are
+cached in the Host cache directory and keyed by source content SHA-256 plus the
+active conversion policy (including whether online enrichment is enabled).
+Unchanged files reuse the cached output on future syncs without re-running
+`ncmdump` or FFmpeg. **Settings > Media Tools** shows the current cache entry
+count and disk usage with a **Clear Cache** action, plus an opt-in **Online
+Metadata Enrichment** toggle that fetches missing cover art, lyrics, release
+year, and track/disc metadata for `.ncm` files during Sync without failing when
+offline.
+
 ## Optional Phase analysis
 
 **Settings > Media Tools > Set Up Phase Analysis > Download and Install** installs

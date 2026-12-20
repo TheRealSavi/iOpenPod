@@ -414,6 +414,25 @@ class MediaWorkspace:
             raise ValueError("A processed file needs a safe extension")
         return HostPath(self._directory / f"processed{suffix}")
 
+    def subdirectory(self, name: str) -> HostPath:
+        """Create and return a private subdirectory inside this workspace."""
+        if re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,31}", name) is None:
+            raise ValueError("A workspace subdirectory needs a safe name")
+        self._checkpoint()
+        path = self._directory / name
+        path.mkdir(exist_ok=True)
+        return HostPath(path)
+
+    def copy_in(self, source: HostPath, filename: str) -> CapturedHostFile:
+        """Copy a Host file into a named private file inside this workspace."""
+        if re.fullmatch(r"[a-zA-Z0-9._-]{1,64}", filename) is None or filename in (
+            ".",
+            "..",
+        ):
+            raise ValueError("A workspace filename needs a safe name")
+        self._checkpoint()
+        return _capture(source, self._directory / filename, self._checkpoint, None)
+
     def capture_stream(
         self,
         stream: BinaryIO,

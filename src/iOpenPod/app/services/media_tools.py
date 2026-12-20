@@ -20,6 +20,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
 TOOL_NAMES = ("ffmpeg", "ffprobe", "fpcalc")
+OPTIONAL_TOOL_NAMES = ("ncmdump",)
 _HELP = "https://iopenpod.com/install-help.html"
 
 
@@ -31,6 +32,7 @@ class MediaToolStatus:
     encoders: frozenset[str] | None = None
     encoder_problem: str = ""
     version: str = ""
+    optional: bool = False
 
     @property
     def usable(self) -> bool:
@@ -59,7 +61,7 @@ class MediaToolSetup:
 
     @property
     def ready(self) -> bool:
-        return all(tool.usable for tool in self.tools)
+        return all(tool.usable for tool in self.tools if not tool.optional)
 
 
 def inspect_media_tools(
@@ -67,28 +69,33 @@ def inspect_media_tools(
 ) -> MediaToolSetup:
     tools: list[MediaToolStatus] = []
     find_tool = find_tool or find_media_tool
-    for name in TOOL_NAMES:
+    for name, optional in (
+        *((tool_name, False) for tool_name in TOOL_NAMES),
+        *((tool_name, True) for tool_name in OPTIONAL_TOOL_NAMES),
+    ):
         checkpoint()
         executable = find_tool(name)
         if executable is None:
-            tools.append(MediaToolStatus(name))
+            tools.append(MediaToolStatus(name, optional=optional))
             continue
         problem = ""
         version = ""
+        version_args = ("-v",) if name == "ncmdump" else ("-version",)
         try:
             output = run_media_tool(
                 executable,
-                ("-version",),
+                version_args,
                 checkpoint=checkpoint,
                 timeout_seconds=5,
                 max_output_bytes=65536,
                 max_stderr_bytes=65536,
             )
+            combined = output.stdout + output.stderr
             # A PATH match alone does not prove the expected executable can run.
-            if name.encode() not in (output.stdout + output.stderr).lower():
+            if name.encode() not in combined.lower():
                 problem = "The executable did not identify itself as " + name + "."
             else:
-                version = _read_tool_version(output.stdout + output.stderr)
+                version = _read_tool_version(combined)
         except MediaToolError as error:
             problem = str(error)[:600]
         encoders: frozenset[str] | None = None
@@ -102,7 +109,13 @@ def inspect_media_tools(
                 encoder_problem = str(error)[:600]
         tools.append(
             MediaToolStatus(
-                name, str(executable), problem, encoders, encoder_problem, version
+                name,
+                str(executable),
+                problem,
+                encoders,
+                encoder_problem,
+                version,
+                optional=optional,
             )
         )
     statuses = tuple(tools)
@@ -115,19 +128,23 @@ def _read_tool_version(output: bytes) -> str:
     """Extract the version token reported by a media tool."""
     text = output.decode("utf-8", errors="replace")
     match = re.search(r"\bversion\s+([^\s]+)", text, flags=re.IGNORECASE)
-    return match.group(1).rstrip(",") if match else ""
+    if match:
+        return match.group(1).rstrip(",")
+    semver = re.search(r"\bv?(\d+\.\d+(?:\.\d+)?[^\s,]*)", text)
+    return semver.group(1).rstrip(",") if semver else ""
 
 
 def plan_media_tool_install(
     host: HostToolEnvironment, tools: tuple[MediaToolStatus, ...]
 ) -> MediaToolInstallPlan:
     """Choose fixed package IDs only for absent tools; never repair by overwriting."""
-    missing = {tool.name for tool in tools if not tool.path}
+    required_tools = tuple(tool for tool in tools if not tool.optional)
+    missing = {tool.name for tool in required_tools if not tool.path}
     if not missing:
         return MediaToolInstallPlan(
             "Installed tools",
             "All tools are available."
-            if all(t.usable for t in tools)
+            if all(t.usable for t in required_tools)
             else "A tool could not run. Repair its installation, or update its path override in Settings > Media Tools, then check again.",
         )
     if host.confined:

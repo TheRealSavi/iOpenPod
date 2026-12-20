@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import os
 import re
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from fractions import Fraction
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Protocol, cast
 
 import mutagen
@@ -14,6 +16,10 @@ import mutagen
 from iOpenPod.app.export_tagging import ExportMediaTagger
 from iOpenPod.app.media.captions import verify_captions
 from iOpenPod.app.media.chapters import imported_chapters
+from iOpenPod.app.media.conversion_cache import (
+    MediaConversionCache,
+    build_conversion_cache_key,
+)
 from iOpenPod.app.media.decode_damage import (
     SOURCE_DAMAGED_MESSAGE,
     damage_warnings,
@@ -30,6 +36,7 @@ from iOpenPod.app.media.stream_selection import (
     is_caption,
     subtitle_handling,
 )
+from iOpenPod.app.media.stream_selection_codec import selection_digest
 from iOpenPod.app.media.subtitles.compatibility import (
     normalize_clocks,
     verify_compatibility,
@@ -42,6 +49,10 @@ from iOpenPod.app.media.subtitles.preparation import (
     verify_subtitles,
 )
 from iOpenPod.app.media.tags import apply_tag_values, inspection_tag_values
+from iOpenPod.app.plugins import (
+    MediaPluginRegistry,
+    create_default_plugin_registry,
+)
 from iPodDB.library import AudioEncoding, MediaKind
 from storage.host_input import LocalHostFile
 from storage.media_processing import (
@@ -49,6 +60,7 @@ from storage.media_processing import (
     MediaToolFinder,
     available_compute_threads,
     discover_media_tools,
+    find_media_tool,
     inspect_mp3_variable_bitrate,
     media_workspace,
     run_media_tool,
@@ -915,12 +927,28 @@ class MediaTranscoder:
     """Prepare verified Host files; keep them alive through the caller's commit."""
 
     def __init__(
-        self, *, threads_per_job: int = 1, find_tool: MediaToolFinder | None = None
+        self,
+        *,
+        threads_per_job: int = 1,
+        find_tool: MediaToolFinder | None = None,
+        plugins: MediaPluginRegistry | None = None,
+        conversion_cache: MediaConversionCache | None = None,
+        online_enrichment: Callable[[], bool] | bool = False,
     ) -> None:
         if threads_per_job < 1:
             raise ValueError("Encoder thread count must be positive")
         self.threads_per_job = min(threads_per_job, available_compute_threads())
         self._find_tool = find_tool
+        self._plugins = plugins or create_default_plugin_registry()
+        self._conversion_cache = conversion_cache
+        self._online_enrichment = online_enrichment
+
+    def _is_online_enrichment_enabled(self, override: bool | None) -> bool:
+        if override is not None:
+            return override
+        if callable(self._online_enrichment):
+            return bool(self._online_enrichment())
+        return bool(self._online_enrichment)
 
     def embed_artwork(
         self,
@@ -972,6 +1000,7 @@ class MediaTranscoder:
         compute_sound_check: bool = False,
         progress: Callable[[MediaPreparationProgress], None] | None = None,
         stream_selection: MediaStreamSelection | None = None,
+        online_enrichment: bool | None = None,
     ) -> Generator[PreparedTranscode]:
         def report(
             phase: MediaPreparationPhase,
@@ -993,22 +1022,112 @@ class MediaTranscoder:
 
         tools = tools or self.preflight(checkpoint=checkpoint)
         inspector = MediaInspector(tools.ffprobe)
+        plugin = self._plugins.plugin_for_path(source)
+        enrichment_enabled = plugin is not None and self._is_online_enrichment_enabled(
+            online_enrichment
+        )
+        effective_spoken_word = spoken_word or (
+            metadata is not None
+            and metadata.media_kind in (MediaKind.PODCAST, MediaKind.AUDIOBOOK)
+        )
         with media_workspace(checkpoint=checkpoint) as workspace:
             report(
                 MediaPreparationPhase.READING,
                 "Reading the Host file into private staging",
             )
             captured = workspace.capture(source, expected=expected_source)
+            original_fingerprint = captured.fingerprint
+            cache_key = (
+                build_conversion_cache_key(
+                    source_sha256=original_fingerprint.sha256,
+                    plugin_id=plugin.plugin_id if plugin is not None else "",
+                    profile=profile,
+                    settings=settings,
+                    encoders=tools.encoders,
+                    spoken_word=effective_spoken_word,
+                    rockbox_metadata=rockbox_metadata,
+                    normalize_tags=normalize_tags,
+                    compute_sound_check=compute_sound_check,
+                    online_enrichment=enrichment_enabled,
+                    stream_selection_sha256=selection_digest(stream_selection) or "",
+                    metadata_tag_sha256=_metadata_cache_digest(
+                        metadata, rockbox_metadata
+                    ),
+                )
+                if self._conversion_cache is not None
+                else ""
+            )
+            if self._conversion_cache is not None:
+                hit = self._conversion_cache.lookup(cache_key, checkpoint=checkpoint)
+                if hit is not None:
+                    report(
+                        MediaPreparationPhase.INSPECTING,
+                        "Reusing cached converted media",
+                    )
+                    cached_copy = workspace.copy_in(
+                        hit.artifact_path,
+                        f"cached{hit.artifact_path.path.suffix}",
+                    )
+                    cached_result = inspector.inspect_captured(
+                        cached_copy, checkpoint=checkpoint
+                    )
+                    cached_metadata = (
+                        enrich_source_metadata(metadata, cached_result)
+                        if metadata is not None
+                        else None
+                    )
+                    cached_encoding: AudioEncoding | VideoEncoding = (
+                        VideoEncoding.MP4
+                        if hit.record.encoding == VideoEncoding.MP4.value
+                        else AudioEncoding(hit.record.encoding)
+                    )
+                    workspace.discard_capture(captured)
+                    yield PreparedTranscode(
+                        cached_copy.snapshot,
+                        cached_result,
+                        cached_encoding,
+                        original_fingerprint,
+                        hit.record.was_transcoded,
+                        hit.record.warnings,
+                        hit.record.normalization_gain_db,
+                        hit.record.variable_bitrate,
+                        cached_result,
+                        cached_metadata,
+                    )
+                    return
+
+            working_capture = captured
+            plugin_warnings: tuple[str, ...] = ()
+            if plugin is not None:
+                report(
+                    MediaPreparationPhase.CONVERTING,
+                    f"Decrypting {plugin.display_name} media",
+                )
+                plugin_prepared = plugin.prepare_for_transcode(
+                    captured.snapshot,
+                    workspace,
+                    find_tool=self._find_tool or find_media_tool,
+                    checkpoint=checkpoint,
+                )
+                plugin_suffix = plugin_prepared.source.path.suffix.casefold() or ".bin"
+                working_capture = workspace.copy_in(
+                    plugin_prepared.source,
+                    f"plugin-decoded{plugin_suffix}",
+                )
+                plugin_warnings = plugin_prepared.warnings
+
             report(
                 MediaPreparationPhase.INSPECTING, "Inspecting data streams and metadata"
             )
-            observed = inspector.inspect_captured(captured, checkpoint=checkpoint)
+            observed = inspector.inspect_captured(
+                working_capture, checkpoint=checkpoint
+            )
             if metadata is not None:
                 metadata = enrich_source_metadata(metadata, observed)
                 # The captured file is the authority when it contains lyrics.
                 # Host Scan and the reviewed Track may have older text.
                 try:
-                    with LocalHostFile.observe(captured.snapshot).open_read(
+                    with LocalHostFile.observe(working_capture.snapshot).open_read(
                         checkpoint=checkpoint
                     ) as stream:
                         file_lyrics = embedded_lyrics(
@@ -1041,8 +1160,8 @@ class MediaTranscoder:
             )
             result = replace(
                 observed,
-                source=captured.snapshot,
-                fingerprint=workspace.snapshot_fingerprint(captured),
+                source=working_capture.snapshot,
+                fingerprint=workspace.snapshot_fingerprint(working_capture),
             )
             native_indices = _native_timed_indices(
                 replace(
@@ -1057,7 +1176,7 @@ class MediaTranscoder:
             )
             if plan.encoding is VideoEncoding.MP4 and any(native_indices):
                 try:
-                    with LocalHostFile.observe(captured.snapshot).open_read(
+                    with LocalHostFile.observe(working_capture.snapshot).open_read(
                         checkpoint=checkpoint
                     ) as stream:
                         verify_compatibility(stream, *native_indices)
@@ -1068,7 +1187,7 @@ class MediaTranscoder:
                     # FFmpeg can clamp a long subtitle delta at a high clock.
                     # Source geometry can be repaired separately by remuxing.
                     output = workspace.transform_stream(
-                        captured.snapshot,
+                        working_capture.snapshot,
                         lambda stream: normalize_clocks(
                             stream, *native_indices, require_geometry=False
                         ),
@@ -1077,7 +1196,7 @@ class MediaTranscoder:
                     if not plan.requires_transcode:
                         try:
                             output = workspace.transform_stream(
-                                captured.snapshot,
+                                working_capture.snapshot,
                                 lambda stream: _prepare_native_headers(
                                     stream, *native_indices
                                 ),
@@ -1109,7 +1228,7 @@ class MediaTranscoder:
                             result = inspector.inspect_captured(
                                 output, checkpoint=checkpoint
                             )
-            output_path = captured.snapshot
+            output_path = working_capture.snapshot
             subtitle_warnings: tuple[str, ...] = ()
             decode_warnings: tuple[str, ...] = ()
             source_captions = tuple(
@@ -1121,7 +1240,7 @@ class MediaTranscoder:
             caption_evidence = verify_captions(
                 source_captions,
                 observed,
-                captured.snapshot,
+                working_capture.snapshot,
                 tools,
                 remux=plan.requires_transcode,
                 duration_seconds=_duration(selected) or 0,
@@ -1140,7 +1259,7 @@ class MediaTranscoder:
                 subtitles = prepare_subtitles(
                     tuple(item.stream for item in plan.subtitle_conversions),
                     observed,
-                    captured.snapshot,
+                    working_capture.snapshot,
                     workspace,
                     tools,
                     duration_seconds=_duration(selected) or 0,
@@ -1188,7 +1307,9 @@ class MediaTranscoder:
                         tools.ffmpeg,
                         (
                             *_input_arguments(
-                                captured.snapshot, self.threads_per_job, strict=strict
+                                working_capture.snapshot,
+                                self.threads_per_job,
+                                strict=strict,
                             ),
                             *subtitle_inputs,
                             "-progress",
@@ -1483,6 +1604,7 @@ class MediaTranscoder:
                 decode_warnings = damage_warnings(verification_output.stderr)
             gain: float | None = None
             warnings = (
+                *plugin_warnings,
                 *plan.warnings,
                 *subtitle_warnings,
                 *caption_warnings,
@@ -1503,6 +1625,17 @@ class MediaTranscoder:
                         "Sound Check could not measure this silent or very short track; its existing gain was retained.",
                     )
             checkpoint()
+            if (
+                plugin is not None
+                and enrichment_enabled
+                and plugin.enrich_prepared_media(
+                    captured.snapshot,
+                    Path(os.fspath(output_path)),
+                    online_enabled=True,
+                    checkpoint=checkpoint,
+                )
+            ):
+                result = inspector.inspect(output_path, checkpoint=checkpoint)
             if result.fingerprint.size > 0xFFFFFFFF:
                 raise MediaInspectionError(
                     "media.output_too_large",
@@ -1510,20 +1643,53 @@ class MediaTranscoder:
                 )
             if output_path != captured.snapshot:
                 workspace.discard_capture(captured)
+            was_converted = plan.requires_transcode or plugin is not None
+            variable_bitrate = (
+                inspect_mp3_variable_bitrate(output_path)
+                if plan.encoding is AudioEncoding.MP3
+                else False
+            )
+            if (
+                self._conversion_cache is not None
+                and (was_converted or rockbox_metadata)
+                and cache_key
+            ):
+                self._conversion_cache.store(
+                    cache_key=cache_key,
+                    source_file=output_path,
+                    suffix=plan.suffix,
+                    encoding=plan.encoding.value,
+                    was_transcoded=was_converted,
+                    warnings=warnings,
+                    normalization_gain_db=gain,
+                    variable_bitrate=variable_bitrate,
+                    source_path=str(source),
+                    source_size=original_fingerprint.size,
+                    source_modified_ns=original_fingerprint.modified_ns,
+                    source_sha256=original_fingerprint.sha256,
+                    checkpoint=checkpoint,
+                )
             yield PreparedTranscode(
                 output_path,
                 result,
                 plan.encoding,
-                captured.fingerprint,
-                plan.requires_transcode,
+                original_fingerprint,
+                was_converted,
                 warnings,
                 gain,
-                inspect_mp3_variable_bitrate(output_path)
-                if plan.encoding is AudioEncoding.MP3
-                else False,
+                variable_bitrate,
                 observed,
                 metadata,
             )
+
+
+def _metadata_cache_digest(metadata: Track | None, rockbox_metadata: bool) -> str:
+    if metadata is None:
+        return ""
+    import hashlib
+
+    args = _metadata_arguments(metadata, rockbox_metadata)
+    return hashlib.sha256("\0".join(args).encode("utf-8")).hexdigest()
 
 
 def _input_arguments(

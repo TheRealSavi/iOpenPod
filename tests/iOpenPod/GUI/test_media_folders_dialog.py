@@ -206,7 +206,14 @@ def test_sync_with_host_opens_the_folder_dialog_without_replacing_content(
     opened: list[SettingsService] = []
 
     class FakeMediaFoldersDialog:
-        def __init__(self, settings: SettingsService, _parent: object) -> None:
+        def __init__(
+            self,
+            settings: SettingsService,
+            _parent: object,
+            *,
+            plugins: object = None,
+        ) -> None:
+            del plugins
             opened.append(settings)
 
         def exec(self) -> int:
@@ -255,8 +262,14 @@ def test_player_and_status_bar_remain_available_across_pages_and_sync_stages(
     class FakeMediaFoldersDialog:
         folders = (folder,)
 
-        def __init__(self, _settings: SettingsService, _parent: object) -> None:
-            return None
+        def __init__(
+            self,
+            _settings: SettingsService,
+            _parent: object,
+            *,
+            plugins: object = None,
+        ) -> None:
+            del plugins
 
         def exec(self) -> int:
             return QDialog.DialogCode.Accepted

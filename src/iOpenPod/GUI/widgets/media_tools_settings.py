@@ -13,15 +13,25 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from iOpenPod.app.core.settings.definitions import MEDIA_TOOL_PATHS
+from iOpenPod.app.core.settings.definitions import (
+    MEDIA_TOOL_PATHS,
+    NETEASE_ONLINE_ENRICHMENT,
+)
 from iOpenPod.app.core.settings.service import SettingsService
+from iOpenPod.app.media.conversion_cache import MediaConversionCache
 from iOpenPod.app.services.media_tools import MediaToolSetup
 from iOpenPod.GUI.presentation.theme.tokens import LAYOUT
 from iOpenPod.GUI.widgets.setting_group import SettingGroup, SettingRow
 from iOpenPod.GUI.widgets.themed_buttons import ActionButton
+from iOpenPod.GUI.widgets.toggle_switch import ToggleSwitch
 from storage import StorageError
 
-_TOOLS = (("ffmpeg", "FFmpeg"), ("ffprobe", "FFProbe"), ("fpcalc", "FPCalc"))
+_TOOLS = (
+    ("ffmpeg", "FFmpeg"),
+    ("ffprobe", "FFProbe"),
+    ("fpcalc", "FPCalc"),
+    ("ncmdump", "ncmdump (NetEase Cloud Music)"),
+)
 _ENCODERS = (
     ("aac", "aac"),
     ("aac_at", "aac_at"),
@@ -30,21 +40,40 @@ _ENCODERS = (
 )
 
 
+def _format_cache_size(size_bytes: int) -> str:
+    if size_bytes < 1024:
+        return f"{size_bytes} B"
+    if size_bytes < 1024 * 1024:
+        return f"{size_bytes / 1024:.1f} KB"
+    if size_bytes < 1024 * 1024 * 1024:
+        return f"{size_bytes / (1024 * 1024):.1f} MB"
+    return f"{size_bytes / (1024 * 1024 * 1024):.2f} GB"
+
+
 class MediaToolsSettings(QWidget):
     setupRequested = Signal()
     checkRequested = Signal()
     phaseSetupRequested = Signal()
 
     def __init__(
-        self, parent: QWidget | None = None, *, settings: SettingsService | None = None
+        self,
+        parent: QWidget | None = None,
+        *,
+        settings: SettingsService | None = None,
+        conversion_cache: MediaConversionCache | None = None,
     ) -> None:
         super().__init__(parent)
         self._settings = settings
+        self._conversion_cache = conversion_cache
         self.setMaximumWidth(960)
         self._setup: MediaToolSetup | None = None
         self._checking = False
         self._busy = False
         self._message = ""
+        self._cache_row: SettingRow | None = None
+        self._cache_clear: ActionButton | None = None
+        self._enrichment_row: SettingRow | None = None
+        self._enrichment_toggle: ToggleSwitch | None = None
         self._title = QLabel(self)
         self._title.setObjectName("sectionTitle")
         self._summary = QLabel(self)
@@ -107,6 +136,15 @@ class MediaToolsSettings(QWidget):
                     encoder_status = self._status_label(f"mediaEncoderStatus_{encoder}")
                     self._encoder_statuses[encoder] = encoder_status
                     group.add_row(SettingRow(encoder_label, "", encoder_status, group))
+            if name == "ncmdump" and settings is not None:
+                toggle = ToggleSwitch(group)
+                toggle.setObjectName("neteaseOnlineEnrichment")
+                toggle.setChecked(settings.get_global(NETEASE_ONLINE_ENRICHMENT))
+                toggle.toggled.connect(self._save_online_enrichment)
+                enrichment_row = SettingRow("", "", toggle, group)
+                group.add_row(enrichment_row)
+                self._enrichment_row = enrichment_row
+                self._enrichment_toggle = toggle
             layout.addWidget(group)
         buttons = QHBoxLayout()
         self._check = ActionButton(parent=self)
@@ -123,9 +161,53 @@ class MediaToolsSettings(QWidget):
         self._phase_setup.setObjectName("setupPhaseAnalysis")
         self._phase_setup.clicked.connect(self.phaseSetupRequested.emit)
         layout.addWidget(self._phase_setup)
+        if conversion_cache is not None:
+            cache_group = SettingGroup(self)
+            clear_cache = ActionButton(parent=cache_group)
+            clear_cache.setObjectName("clearConversionCache")
+            clear_cache.clicked.connect(self._clear_conversion_cache)
+            cache_row = SettingRow("", "", clear_cache, cache_group)
+            for label in cache_row.findChildren(QLabel):
+                label.setTextFormat(Qt.TextFormat.PlainText)
+            cache_group.add_row(cache_row)
+            layout.addWidget(cache_group)
+            self._cache_row = cache_row
+            self._cache_clear = clear_cache
         if settings is not None:
             settings.settingChanged.connect(self._path_changed)
         self.retranslate_ui()
+
+    def refresh_conversion_cache(self) -> None:
+        if (
+            self._conversion_cache is None
+            or self._cache_row is None
+            or self._cache_clear is None
+        ):
+            return
+        stats = self._conversion_cache.stats()
+        summary = (
+            self.tr("%1 cached file (%2)")
+            if stats.entry_count == 1
+            else self.tr("%1 cached files (%2)")
+        )
+        detail = (
+            summary.replace("%1", str(stats.entry_count)).replace(
+                "%2", _format_cache_size(stats.total_bytes)
+            )
+            + "\n"
+            + self.tr(
+                "Converted plugin and transcoded files are reused on future syncs."
+            )
+        )
+        self._cache_row.set_copy(self.tr("Conversion Cache"), detail)
+        self._cache_clear.setText(self.tr("Clear Cache"))
+        self._cache_clear.setEnabled(not self._busy and stats.entry_count > 0)
+
+    def _clear_conversion_cache(self) -> None:
+        if self._conversion_cache is None:
+            return
+        self._conversion_cache.clear()
+        self.refresh_conversion_cache()
 
     def _save_path(self, name: str) -> None:
         if self._settings is None:
@@ -166,7 +248,16 @@ class MediaToolsSettings(QWidget):
         self._path_edits[name].clear()
         self._save_path(name)
 
+    def _save_online_enrichment(self, enabled: bool) -> None:
+        if self._settings is None:
+            return
+        if self._settings.get_global(NETEASE_ONLINE_ENRICHMENT) != enabled:
+            self._settings.set_global(NETEASE_ONLINE_ENRICHMENT, enabled)
+
     def _path_changed(self, key: str, value: object) -> None:
+        if key == NETEASE_ONLINE_ENRICHMENT.key and self._enrichment_toggle is not None:
+            self._enrichment_toggle.setChecked(bool(value))
+            return
         for name, definition in MEDIA_TOOL_PATHS:
             if key == definition.key:
                 self._path_edits[name].setText(str(value))
@@ -223,13 +314,16 @@ class MediaToolsSettings(QWidget):
             if self._checking:
                 state = self.tr("Checking…")
             elif tool is not None:
-                state = (
-                    self.tr("Missing")
-                    if not tool.path
-                    else self.tr("Needs attention")
-                    if tool.problem
-                    else self.tr("Installed")
-                )
+                if not tool.path:
+                    state = (
+                        self.tr("Not installed (optional)")
+                        if tool.optional
+                        else self.tr("Missing")
+                    )
+                elif tool.problem:
+                    state = self.tr("Needs attention")
+                else:
+                    state = self.tr("Installed")
             self._tool_statuses[name].setText(state)
             detail = (
                 "\n".join(
@@ -267,6 +361,18 @@ class MediaToolsSettings(QWidget):
             status.setText(state)
         self._check.setEnabled(not self._busy)
         self._install.setVisible(
-            not self._checking and any(not tool.path for tool in tools.values())
+            not self._checking
+            and any(not tool.path and not tool.optional for tool in tools.values())
         )
         self._install.setEnabled(not self._busy)
+        if self._enrichment_row is not None and self._enrichment_toggle is not None:
+            self._enrichment_row.set_copy(
+                self.tr("Online Metadata Enrichment"),
+                self.tr(
+                    "During Sync, fetch missing cover art, lyrics, release year, "
+                    "and track/disc tags for NetEase (.ncm) files. Offline or network "
+                    "failures never block Sync."
+                ),
+            )
+            self._enrichment_toggle.setEnabled(not self._busy)
+        self.refresh_conversion_cache()

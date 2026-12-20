@@ -177,6 +177,9 @@ def test_inspection_verifies_execution_and_reports_failures(
     def run(
         executable: HostPath, arguments: tuple[str, ...], **_kwargs: object
     ) -> ToolOutput:
+        if "ncmdump" in str(executable):
+            assert arguments == ("-v",)
+            return ToolOutput(b"ncmdump version 1.5.0", b"")
         assert arguments == ("-version",)
         if "ffprobe" in str(executable):
             raise MediaToolError("media.tool_timeout", "Timed out")

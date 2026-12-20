@@ -85,6 +85,7 @@ from iOpenPod.GUI.widgets.themed_buttons import ActionButton, ActionButtonKind
 from iOpenPod.GUI.widgets.toggle_switch import ToggleSwitch
 
 if TYPE_CHECKING:
+    from iOpenPod.app.media.conversion_cache import MediaConversionCache
     from iOpenPod.app.preferences_controller import PreferencesController
 
 _DONATION_URL = "https://ko-fi.com/johngibbons"
@@ -109,6 +110,7 @@ class SettingsPage(QWidget):
         *,
         scrobbling: ScrobbleController | None = None,
         preferences: "PreferencesController | None" = None,
+        conversion_cache: "MediaConversionCache | None" = None,
     ) -> None:
         super().__init__(parent)
         self._settings = settings
@@ -376,7 +378,11 @@ class SettingsPage(QWidget):
         self._transcoding_settings = TranscodingSettings(
             settings, self, editor=self._editor
         )
-        self._media_tools = MediaToolsSettings(self, settings=settings)
+        self._media_tools = MediaToolsSettings(
+            self,
+            settings=settings,
+            conversion_cache=conversion_cache,
+        )
         self._media_tools.setupRequested.connect(self.mediaToolsRequested.emit)
         self._media_tools.checkRequested.connect(self.mediaToolsCheckRequested.emit)
         self._media_tools.phaseSetupRequested.connect(

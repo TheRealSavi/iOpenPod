@@ -154,9 +154,12 @@ def test_configured_paths_reach_checks_encoders_and_sync_preflight(
     assert status.ready
     assert status.tools[0].encoders == frozenset({"aac"})
     observed = MediaTranscoder(find_tool=tools.find).preflight(checkpoint=lambda: None)
-    assert (observed.ffmpeg, observed.ffprobe, observed.fpcalc) == tuple(
-        selected.values()
+    assert (observed.ffmpeg, observed.ffprobe, observed.fpcalc) == (
+        selected["ffmpeg"],
+        selected["ffprobe"],
+        selected["fpcalc"],
     )
+    assert tools.find("ncmdump") == selected["ncmdump"]
     assert (selected["ffmpeg"], ("-hide_banner", "-encoders")) in calls
     assert (selected["fpcalc"], ("-version",)) in calls
     # Long-lived consumers see the current Host selection on their next lookup.

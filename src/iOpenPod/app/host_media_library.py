@@ -51,6 +51,11 @@ from iOpenPod.app.media.tags import (
 )
 from iOpenPod.app.models.artwork import ArtworkImage, ArtworkRequest
 from iOpenPod.app.models.photos import PhotoImage, PhotoRequest
+from iOpenPod.app.plugins import (
+    MediaImporterPlugin,
+    MediaPluginRegistry,
+    create_default_plugin_registry,
+)
 from iPodDB.library import (
     LibrarySnapshot,
     MediaType,
@@ -92,6 +97,7 @@ _CACHE_CHECKPOINT_INTERVAL = 30.0
 _FINGERPRINT_WARNING = (
     "Acoustic fingerprint unavailable; this file can still be selected for Add: "
 )
+_DEFAULT_PLUGINS = create_default_plugin_registry()
 
 _AUDIO_EXTENSIONS = frozenset(
     {
@@ -827,6 +833,7 @@ class HostMediaScanner:
         max_workers: int | None = None,
         max_directory_workers: int = _MAX_DIRECTORY_WORKERS,
         find_tool: MediaToolFinder | None = None,
+        plugins: MediaPluginRegistry | None = None,
     ) -> None:
         resolved_workers = (
             min(_MAX_INSPECTION_WORKERS, max(1, os.cpu_count() or 1))
@@ -845,6 +852,7 @@ class HostMediaScanner:
         self._cache_file = cache_file
         self._fingerprinter = fingerprinter or FpcalcFingerprinter(find_tool=find_tool)
         self._inspector = MediaInspector(find_tool=find_tool)
+        self._plugins = plugins or _DEFAULT_PLUGINS
         self._max_workers = resolved_workers
         self._max_directory_workers = max_directory_workers
         self._cached_records: dict[str, _CachedRecord] = {}
@@ -934,6 +942,7 @@ class HostMediaScanner:
                 fingerprinter,
                 folder_artwork=before_artwork,
                 inspector=self._inspector,
+                plugins=self._plugins,
                 max_workers=self._max_workers,
                 checkpoint=checkpoint,
                 progress=progress,
@@ -1139,7 +1148,8 @@ class HostMediaScanner:
                 observation = _Observation(
                     path,
                     HostMediaFileKind.AUDIO
-                    if path.path.suffix.casefold() in _AUDIO_EXTENSIONS
+                    if path.path.suffix.casefold()
+                    in (_AUDIO_EXTENSIONS | self._plugins.supported_audio_extensions())
                     else HostMediaFileKind.VIDEO,
                     reviewed.size_bytes,
                     reviewed.modified_ns,
@@ -2128,12 +2138,17 @@ def _is_appledouble_directory(path: PurePath) -> bool:
 def _classify(
     path: PurePath,
     allowed: frozenset[HostMediaType] | None = None,
+    plugins: MediaPluginRegistry = _DEFAULT_PLUGINS,
 ) -> HostMediaFileKind | None:
     if _is_appledouble_companion(path):
         return None
     extension = path.suffix.casefold()
     choices = (
-        (HostMediaType.AUDIO, HostMediaFileKind.AUDIO, _AUDIO_EXTENSIONS),
+        (
+            HostMediaType.AUDIO,
+            HostMediaFileKind.AUDIO,
+            _AUDIO_EXTENSIONS | plugins.supported_audio_extensions(),
+        ),
         (HostMediaType.VIDEO, HostMediaFileKind.VIDEO, _VIDEO_EXTENSIONS),
         (HostMediaType.PHOTOS, HostMediaFileKind.PHOTO, _PHOTO_EXTENSIONS),
         (HostMediaType.PLAYLISTS, HostMediaFileKind.PLAYLIST, PLAYLIST_EXTENSIONS),
@@ -2455,6 +2470,7 @@ def _inspect_selected_files(
     checkpoint: CancellationCheck,
     progress: ProgressCallback | None,
     inspector: MediaInspector | None = None,
+    plugins: MediaPluginRegistry = _DEFAULT_PLUGINS,
     on_record: Callable[[_CachedRecord], None] | None = None,
 ) -> tuple[
     list[_CachedRecord],
@@ -2553,6 +2569,7 @@ def _inspect_selected_files(
                             not isinstance(record, _CachedTrackRecord)
                             or record.acoustic_fingerprint
                             or record.no_audio
+                            or not _supports_fingerprint(observation.path, plugins)
                         ):
                             publish(observation, record, from_cache=True)
                             continue
@@ -2573,6 +2590,7 @@ def _inspect_selected_files(
                         fingerprinter,
                         folder_artwork=fallback,
                         inspector=inspector,
+                        plugins=plugins,
                         checkpoint=inspection_checkpoint,
                         cached_fingerprint=(
                             previous.acoustic_fingerprint
@@ -2615,6 +2633,11 @@ def _inspect_selected_files(
     return records, issues, reused, inspected
 
 
+def _supports_fingerprint(path: HostPath, plugins: MediaPluginRegistry) -> bool:
+    plugin = plugins.plugin_for_path(path)
+    return plugin is None or plugin.supports_acoustic_fingerprint
+
+
 def _inspect_file(
     observation: _Observation,
     fingerprinter: _AcousticFingerprinter,
@@ -2624,6 +2647,7 @@ def _inspect_file(
     cached_fingerprint: str = "",
     cached_no_audio: bool = False,
     inspector: MediaInspector | None = None,
+    plugins: MediaPluginRegistry = _DEFAULT_PLUGINS,
 ) -> _CachedRecord:
     if observation.kind in (
         HostMediaFileKind.AUDIO,
@@ -2631,7 +2655,11 @@ def _inspect_file(
     ):
         try:
             record = _inspect_track(
-                observation, folder_artwork, checkpoint=checkpoint, inspector=inspector
+                observation,
+                folder_artwork,
+                checkpoint=checkpoint,
+                inspector=inspector,
+                plugins=plugins,
             )
         except (
             HostMediaTreeChangedError,
@@ -2652,6 +2680,8 @@ def _inspect_file(
             return replace(record, acoustic_fingerprint=cached_fingerprint)
         if cached_no_audio:
             record = replace(record, no_audio=True)
+        if not _supports_fingerprint(observation.path, plugins):
+            return record
         return _fingerprint_track(
             observation, record, fingerprinter, checkpoint=checkpoint
         )
@@ -2711,7 +2741,13 @@ def _inspect_track(
     *,
     checkpoint: CancellationCheck,
     inspector: MediaInspector | None = None,
+    plugins: MediaPluginRegistry = _DEFAULT_PLUGINS,
 ) -> _CachedTrackRecord:
+    plugin = plugins.plugin_for_path(observation.path)
+    if plugin is not None:
+        return _read_plugin_track(
+            observation, folder_artwork, plugin, checkpoint=checkpoint
+        )
     try:
         with _observed_file(observation).open_read(checkpoint=checkpoint) as stream:
             record = _read_track(observation, folder_artwork, stream)
@@ -2907,13 +2943,92 @@ def embedded_artwork_from_stream(stream: BinaryIO) -> bytes | None:
     return _embedded_artwork(stream)
 
 
+def _read_plugin_track(
+    observation: _Observation,
+    folder_artwork: _ArtworkReference | None,
+    plugin: MediaImporterPlugin,
+    *,
+    checkpoint: CancellationCheck,
+) -> _CachedTrackRecord:
+    with _observed_file(observation).open_read(checkpoint=checkpoint) as stream:
+        meta = plugin.inspect_metadata(observation.path, stream, checkpoint=checkpoint)
+    artwork_kind: HostArtworkKind | None = None
+    artwork_path: HostPath | None = None
+    artwork_size_bytes = 0
+    artwork_modified_ns = 0
+    artwork_content_sha256 = ""
+    if meta.embedded_artwork and _is_valid_image_payload(meta.embedded_artwork):
+        artwork_kind = HostArtworkKind.EMBEDDED
+        artwork_path = observation.path
+        artwork_size_bytes = observation.size_bytes
+        artwork_modified_ns = observation.modified_ns
+        artwork_content_sha256 = hashlib.sha256(meta.embedded_artwork).hexdigest()
+    elif folder_artwork is not None:
+        artwork_kind = HostArtworkKind.FOLDER
+        artwork_path = folder_artwork.path
+        artwork_size_bytes = folder_artwork.size_bytes
+        artwork_modified_ns = folder_artwork.modified_ns
+        artwork_content_sha256 = folder_artwork.content_sha256
+    return _CachedTrackRecord(
+        path=observation.path,
+        kind=observation.kind,
+        size_bytes=observation.size_bytes,
+        modified_ns=observation.modified_ns,
+        warning=meta.warning,
+        title=meta.title or observation.path.path.stem,
+        artist=meta.artist,
+        album=meta.album,
+        album_artist=meta.album_artist,
+        genre=meta.genre,
+        year=meta.year,
+        track_number=meta.track_number,
+        total_tracks=meta.total_tracks,
+        disc_number=meta.disc_number,
+        total_discs=meta.total_discs,
+        length_ms=meta.length_ms,
+        bitrate_kbps=meta.bitrate_kbps,
+        sample_rate_hz=meta.sample_rate_hz,
+        media_type=MediaType.AUDIO,
+        metadata_complete=True,
+        embedded_artwork_available=True,
+        artwork_kind=artwork_kind,
+        artwork_path=artwork_path,
+        artwork_size_bytes=artwork_size_bytes,
+        artwork_modified_ns=artwork_modified_ns,
+        artwork_content_sha256=artwork_content_sha256,
+    )
+
+
+def _is_valid_image_payload(
+    payload: bytes, *, open_image: Callable[[BytesIO], Image.Image] = Image.open
+) -> bool:
+    if not payload or len(payload) > _MAX_ARTWORK_BYTES:
+        return False
+    try:
+        with open_image(BytesIO(payload)) as opened:
+            opened.verify()
+    except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
+        return False
+    return True
+
+
 def embedded_artwork_from_file(
     source: LocalHostFile,
     *,
     checkpoint: CancellationCheck,
     open_image: Callable[[BytesIO], Image.Image] = Image.open,
+    plugins: MediaPluginRegistry = _DEFAULT_PLUGINS,
 ) -> bytes | None:
-    """Read native tags first, then cover streams unsupported by Mutagen."""
+    """Read native tags first, then plugin/cover streams unsupported by Mutagen."""
+    plugin = plugins.plugin_for_path(source.path)
+    if plugin is not None:
+        with source.open_read(checkpoint=checkpoint) as stream:
+            payload = plugin.read_embedded_artwork(stream, checkpoint=checkpoint)
+        if payload is not None and _is_valid_image_payload(
+            payload, open_image=open_image
+        ):
+            return payload
+        return None
     with source.open_read(checkpoint=checkpoint) as stream:
         try:
             parsed = cast("_MutagenReader", mutagen).File(stream, easy=False)
