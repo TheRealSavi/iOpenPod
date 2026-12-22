@@ -38,7 +38,7 @@ from iPodDB.library.playlists import (
     PlaylistKind,
     PlaylistSortOrder,
 )
-from iPodDB.library.writing import WriteIssue
+from iPodDB.library.writing import IssueSeverity, WriteIssue
 from iPodDB.shared.chunk import ChunkHeader, DatabaseDocument, ParsedChunk
 
 logger = logging.getLogger(__name__)
@@ -265,6 +265,7 @@ def reconcile_podcasts(
     track_ids: dict[int, int],
     playlist_ids: dict[int, int],
     affected_playlists: frozenset[int],
+    issues: list[WriteIssue],
     *,
     normalize: bool = False,
 ) -> DatabaseDocument[MhbdHeader]:
@@ -272,6 +273,16 @@ def reconcile_podcasts(
         return document
     old_tracks = {t.track_id: t for t in original.tracks}
     albums = {track_ids[t.track_id]: t.album for t in desired.tracks}
+
+    def unresolved(item: ParsedChunk[MhipHeader]) -> bool:
+        # The source already referenced no Track. Group rows carry no Track.
+        track_id = item.header.track_id
+        return (
+            not item.header.is_group
+            and track_id not in albums
+            and track_id not in old_tracks
+        )
+
     changed_playlists = {playlist_ids[i] for i in affected_playlists}
     edits: dict[int, ParsedChunk[ChunkHeader] | None] = {}
     cursor = (
@@ -286,10 +297,51 @@ def reconcile_podcasts(
         if not is_podcasts(kind, chunk.header):
             continue
         items = tuple(s.chunk for s in selection.find_chunks(MhipHeader))
-        groups = tuple(c for c in items if c.header.is_group)
-        episodes = tuple(c for c in items if not c.header.is_group)
         if chunk.header.playlist_id not in changed_playlists:
             continue
+        counterpart = next(
+            (
+                row
+                for _, row in playlist_rows(document, (2,))
+                if row.chunk.header.playlist_id == chunk.header.playlist_id
+            ),
+            None,
+        )
+        counterpart_items = (
+            ()
+            if counterpart is None
+            else tuple(s.chunk for s in counterpart.find_chunks(MhipHeader))
+        )
+        # Like libgpod, drop Episode rows whose Track was already absent from
+        # the source. They cannot be grouped by show; every other row is kept.
+        dropped = sorted(
+            {c.header.track_id for c in (*items, *counterpart_items) if unresolved(c)}
+        )
+        if dropped:
+            items = tuple(c for c in items if not unresolved(c))
+            for item in counterpart_items:
+                if unresolved(item):
+                    edits[id(item)] = None
+            counterpart_items = tuple(c for c in counterpart_items if not unresolved(c))
+            logger.warning(
+                "Podcast reconciliation removed unresolved Episode rows playlist=%d tracks=%s",
+                chunk.header.playlist_id,
+                dropped,
+            )
+            issues.append(
+                WriteIssue(
+                    "playlist.unresolved_entries_removed",
+                    "The Podcasts Playlist referenced Tracks that are not in the Library. Those references were removed so its show groups can be rewritten.",
+                    IssueSeverity.WARNING,
+                    "reconciliation",
+                    "playlist",
+                    chunk.header.playlist_id,
+                    "entries",
+                    detail=f"Missing Track IDs: {', '.join(map(str, dropped))}.",
+                )
+            )
+        groups = tuple(c for c in items if c.header.is_group)
+        episodes = tuple(c for c in items if not c.header.is_group)
         logger.debug(
             "Podcast reconciliation dataset=%d playlist=%d retained_groups=%d episodes=%d",
             kind,
@@ -355,23 +407,13 @@ def reconcile_podcasts(
             return value
 
         children = [c for c in chunk.children if not isinstance(c.header, MhipHeader)]
-        counterpart = next(
-            (
-                row
-                for _, row in playlist_rows(document, (2,))
-                if row.chunk.header.playlist_id == chunk.header.playlist_id
-            ),
-            None,
-        )
         flat: dict[int, deque[ParsedChunk[MhipHeader]]] = defaultdict(deque)
-        if counterpart is not None:
-            for occurrence in counterpart.find_chunks(MhipHeader):
-                item = occurrence.chunk
-                if item.header.is_group or item.header.group_id_ref:
-                    raise ValueError(
-                        "Podcast counterparts have ambiguous Episode membership."
-                    )
-                flat[item.header.track_id].append(item)
+        for item in counterpart_items:
+            if item.header.is_group or item.header.group_id_ref:
+                raise ValueError(
+                    "Podcast counterparts have ambiguous Episode membership."
+                )
+            flat[item.header.track_id].append(item)
         seen: set[str] = set()
         for album, run in groupby(episodes, key=lambda c: albums[c.header.track_id]):
             if album in seen:
