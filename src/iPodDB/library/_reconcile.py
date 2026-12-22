@@ -695,6 +695,7 @@ def reconcile(
         track_ids,
         playlist_ids,
         resolved.podcast_playlists,
+        issues,
         normalize=resolved.plan.draft.normalize_podcasts,
     )
     if resolved.plan.draft.normalize_podcasts:
